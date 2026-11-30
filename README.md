@@ -6,7 +6,7 @@
 
 Two little creatures that hang out at the bottom of your Mac menu bar and share one braincell; they only appear 
 when both you and a friend are using Claude Code simultaneously, they act out what each Claude is doing, and 
-they nap when one of you stops. Works for pairs, or trios. Incredibly lightweight and memory efficient.
+they nap when one of you stops. Works for pairs, or groups of up to six. Incredibly lightweight and memory efficient.
 
 ## Quick Install (cleans itself up)
 
@@ -38,11 +38,11 @@ your creature always stays out, even when alone.
 
 ## Is it safe?
 
-This is ~2,900 lines, nearly all Swift, that you can easily read (or ask your Claude to read) in one sitting, 
+This is ~3,400 lines, nearly all Swift, that you can easily read (or ask your Claude to read) in one sitting, 
 compiled locally. No account, analytics, or admin rights; just two creatures who crave company.
 
 - **All your prompts, code, and commands never leave your Mac.**
-- **Your friend gets one encrypted line:** busy or not, the kind of work, a mood, finished
+- **Your friends get one encrypted line:** your first name, busy or not, the kind of work, a mood, finished
   to-dos, and a few words from Claude's to-do list or command description (untick "Share what
   I'm working on" to leave the words out). [ntfy.sh](https://ntfy.sh) relays it and can't read
   it. For your own ntfy server, put `BRAINCELL_SERVER=https://…` right before `"$d/install.sh"`.

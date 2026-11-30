@@ -1,9 +1,11 @@
 #!/bin/sh
 # Installs Braincell for this user. Usage: ./install.sh [pairing-code | new] [big]
 #
-# Braincell joins two or three Macs. Run it with no code on the first to get one, then with that
-# code on the others: "big" at the end makes a third the big one, behind the two twins. Running it
-# again upgrades in place and keeps the code and the role; "new" starts afresh.
+# Braincell joins two to six Macs. Run it with no code on the first to get one, then with that
+# code on the others: "big" at the end makes one of them the big one, in the back middle. Running
+# it again upgrades in place and keeps the code, the role and the name; "new" starts afresh. Your
+# friends see your first name (from this Mac's account): BRAINCELL_NAME=... before it says another,
+# and BRAINCELL_NAME= with nothing after it, none.
 set -eu
 cd "$(dirname "$0")"
 
@@ -52,6 +54,10 @@ if [ -z "$id" ]; then                 # the same Mac on the same code is the sam
   [ -z "$mac" ] || id=$(printf '%s %s %s' "$mac" "$(id -un)" "$room" | shasum -a 256 | cut -c1-8)
 fi
 [ -n "$id" ] || id=$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 8)
+if [ "${BRAINCELL_NAME+set}" = set ]; then name=$BRAINCELL_NAME                    # the name you asked for (empty: none)
+elif [ -f "$home/config.json" ] && grep -q '"name"' "$home/config.json"; then name=$(saved name)    # the one you had
+else name=$(id -F 2>/dev/null | awk '{print $1}'); fi                            # your first name
+name=$(python3 -c 'import sys, unicodedata as u; print("".join(c for c in sys.argv[1] if u.category(c)[0] != "C" and c not in "\"\\")[:16].strip())' "$name")
 server="${BRAINCELL_SERVER:-$(saved server)}"
 [ -n "$server" ] || server="https://ntfy.sh"
 case "$server" in
@@ -67,9 +73,9 @@ swiftc -O -swift-version 5 Braincell.swift -o "$home/Braincell"
 cp hook hooks.py uninstall.sh version "$home/"
 chmod +x "$home/hook" "$home/uninstall.sh"
 xattr -dr com.apple.quarantine "$home" 2>/dev/null || true   # a copy that came from a zip or AirDrop carries a download flag
-printf '{\n  "server": "%s",\n  "room": "%s",\n  "id": "%s",\n  "role": "%s"\n}\n' "$server" "$room" "$id" "$role" > "$home/config.json"
+printf '{\n  "server": "%s",\n  "room": "%s",\n  "id": "%s",\n  "role": "%s",\n  "name": "%s"\n}\n' "$server" "$room" "$id" "$role" "$name" > "$home/config.json"
 chmod 600 "$home/config.json"
-[ "$room" = "$before" ] || rm -f "$home/paired"      # a different code is a different friend
+[ "$room" = "$before" ] || rm -f "$home/paired" "$home/look"      # a different code is different friends, and a look to pick among them
 
 python3 "$home/hooks.py" add
 
@@ -96,18 +102,19 @@ curl -fsS -m 5 -o /dev/null "$server/v1/health" 2>/dev/null ||
 echo
 echo "Braincell is running and will start at login. The twins come out when you and a friend are both working."
 if [ -n "$before" ] && [ "$room" != "$before" ]; then echo "This Mac now pairs with a different code than before."; fi
-if [ "$role" = big ] && [ "$was" != big ]; then echo "This Mac joins as the big one, behind the two twins."; fi
+if [ "$role" = big ] && [ "$was" != big ]; then echo "This Mac joins as the big one, in the back middle."; fi
 if [ "$role" != big ] && [ "$was" = big ]; then echo "This Mac joins as a twin now, not the big one."; fi
+if [ -n "$name" ]; then echo "Your friends will see you as $name (BRAINCELL_NAME=... before install.sh says another)."; fi
 line() { echo "  d=\$(mktemp -d) && git clone --depth 1 $repo \"\$d\" && \"\$d/install.sh\" $room$1; rm -rf \"\$d\""; }
 echo
-echo "Braincell is for two or three of you. Each friend pastes their line into Terminal."
+echo "Braincell is for two to six of you. Each friend pastes a line into Terminal."
 echo "It carries your pairing code, so treat it like a password."
 echo
 if [ "$role" = big ]; then
-  echo "Your friends, the two twins:"; echo; line ""
+  echo "Your friends, the twins:"; echo; line ""
 else
-  echo "A friend, as your twin:"; echo; line ""
-  echo; echo "A third friend, as the big one behind you both:"; echo; line " big"
+  echo "Your friends, as twins (each gets a look of their own):"; echo; line ""
+  echo; echo "Just one of you, as the big one in the back middle:"; echo; line " big"
 fi
 echo
 echo "See the twins now: ~/.braincell/Braincell --demo"

@@ -47,7 +47,7 @@ compiled locally. No account, analytics, or admin rights; just two creatures who
   I'm working on" to leave the words out). [ntfy.sh](https://ntfy.sh) relays it and can't read
   it. For your own ntfy server, put `BRAINCELL_SERVER=https://…` right before `"$d/install.sh"`.
 - **It checks GitHub once a day** for a newer version number. Nothing installs unless you click.
-- **Costs zero tokens, under 20 MB of memory**, and 0% CPU while hidden (1–2% while
+- **Costs zero tokens, under 20 MB of memory**, and 0% CPU while hidden (about 1% while
   they're out).
 
 ## Uninstall

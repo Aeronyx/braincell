@@ -365,14 +365,14 @@ final class Twins: NSView {
     weak var button: NSView?    // the status item's button knows whether the menu bar is light or dark
     var edge: CGFloat? { didSet { if edge != oldValue { redraw() } } }      // where the menu bar slot ends, on the right
     var inButton = false {      // living in the status item's button: its bottom edge is the ledge
-        didSet { if inButton != oldValue { canvas.isHidden = inButton; needsDisplay = true; canvas.setNeedsDisplay() } }
+        didSet { if inButton != oldValue { needsDisplay = true; canvas.setNeedsDisplay(); lookAgain() } }
     }
 
     // How a frame gets to the menu bar. Were the view itself to draw it, macOS would take a fresh snapshot of the
     // whole status item (twice: light and dark) for copies of it elsewhere, every frame, and on macOS 27 that costs
-    // ten times what drawing the twins does. So beside the button (one display) they're drawn onto a layer of their
-    // own, which the menu bar shows as it is, and nothing else is redrawn. In the button (more than one display),
-    // the other menu bars' copies are those snapshots, so there the view draws, and the copies keep up.
+    // ten times what drawing the twins does. So they're drawn onto a layer of their own, which the menu bar shows as
+    // it is, and the view itself doesn't draw. Only with more than one display (when they live in the button) do the
+    // other menu bars show those copies: then the view draws for them alone, a few times a second (see redraw).
     private final class Canvas: NSObject, CALayerDelegate {
         weak var twins: Twins?
         func draw(_ layer: CALayer, in ctx: CGContext) {
@@ -395,14 +395,51 @@ final class Twins: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
-    /// Shows the next frame, as soon as it can be.
-    func redraw() { if inButton { needsDisplay = true } else { canvas.setNeedsDisplay() } }
+    /// Shows the next frame, as soon as it can be, and (in the button, with copy) passes it on to the copies on other
+    /// menu bars. Each copy costs macOS as much as a dozen frames on the canvas, so they get five frames a second
+    /// at most, and only of real movement and of where it ends: the blinks and glances in between are for the main
+    /// display. A frame due while a copy is resting goes once it can, so the last one always gets there.
+    func redraw(copy: Bool = true) {
+        canvas.setNeedsDisplay()
+        guard inButton, copy else { return }
+        let due = copied + 0.2
+        if now >= due { copied = now; needsDisplay = true }
+        else if copying == nil { copying = after(due - now) { [weak self] in guard let self else { return }; self.copying = nil; self.copied = self.now; self.needsDisplay = true } }
+    }
+    private var copied: CFTimeInterval = 0, copying: Timer?
+
+    /// Out of sight (the screen locked, the displays asleep, a full-screen app over the menu bar, or the menu bar hidden
+    /// away), they carry on just the same, but nothing is drawn. With more than one display, though, a copy on another
+    /// menu bar may still be in sight, so they're drawn regardless.
+    private var unseen = false, watching: NSObjectProtocol?
+    private func lookAgain(restart: Bool = true) {
+        let was = unseen
+        unseen = !inButton && window.map { !$0.occlusionState.contains(.visible) } ?? false
+        guard unseen != was else { return }
+        log("twins: \(unseen ? "out of sight" : "in sight")")
+        guard !unseen else { return }
+        drawn = []                                  // back in sight: the latest frame, at once
+        if restart { redraw(); frames?.invalidate(); frames = nil; run() }
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }   // clicks belong to the status item
-    override func viewDidChangeEffectiveAppearance() { redraw() }
-    override func viewDidChangeBackingProperties() { canvas.contentsScale = window?.backingScaleFactor ?? 2; redraw() }    // moved to a display with sharper or coarser pixels
-    override func viewDidMoveToWindow() { canvas.contentsScale = window?.backingScaleFactor ?? 2; redraw() }
-    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); canvas.frame = bounds; redraw() }
+    // Light or dark: only the canvas is drawn again. macOS takes its copies in both, and switches the view between
+    // them to do it, so asking it for another copy here would have it take one after another, forever.
+    override func viewDidChangeEffectiveAppearance() { redraw(copy: false) }
+    override func viewDidChangeBackingProperties() { canvas.contentsScale = window?.backingScaleFactor ?? 2; redraw(copy: false) }    // moved to a display with sharper or coarser pixels
+    override func viewDidMoveToWindow() {
+        canvas.contentsScale = window?.backingScaleFactor ?? 2
+        if let watching { NotificationCenter.default.removeObserver(watching) }
+        watching = window.map { NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: $0, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookAgain() }
+        } }
+        lookAgain(); redraw()
+    }
+    override func setFrameSize(_ size: NSSize) {
+        let changed = size != frame.size
+        super.setFrameSize(size)
+        if changed { canvas.frame = bounds; redraw() }
+    }
 
     private var now: CFTimeInterval { CACurrentMediaTime() }
     private func rest(_ who: Int) -> Double { (showOff ? 3 : 30) * (who == 2 ? 1.5 : 1) }    // how long a twin keeps still after acting out its work
@@ -1473,6 +1510,7 @@ final class Twins: NSView {
     }
 
     private func step() {
+        if unseen { lookAgain(restart: false) }     // (in case a change of sight went unannounced)
         let now = self.now
         for (key, t) in tweens where tweens[key]?.start == t.start {     // skips any replaced earlier in this pass
             let p = max(0, min(1, (now - t.start) / t.length))
@@ -1533,7 +1571,8 @@ final class Twins: NSView {
         // a z drifts so slowly that 20 will. The clock ticks only as fast as that, and stops once nothing moves.
         let gentle = (0..<Twins.seats).allSatisfy { $0 == 2 || gesture[$0] == nil } && hop == nil && now - twinkle > 1.4
             && tweens.keys.allSatisfy { $0.hasPrefix("lid") || $0 == "sink2" || $0 == "ko2" }
-        let wanted: Double = still ? (wisps.isEmpty ? 0 : 20) : gentle ? (awakeOut >= 4 ? 20 : 30) : 60
+        var wanted: Double = still ? (wisps.isEmpty ? 0 : 20) : gentle ? (awakeOut >= 4 ? 20 : 30) : 60
+        if unseen { wanted = min(wanted, 4) }       // out of sight: the story goes on, a few times a second, and nothing is drawn
         if wanted == 0 { frames?.invalidate(); frames = nil; rate = 0 } else if wanted != rate { pace(wanted) }
         var due = true
         if !still, hop == nil, scene == nil, wisps.isEmpty, now - twinkle > 1.4 {     // (a pose held still: no need to draw it again)
@@ -1542,7 +1581,7 @@ final class Twins: NSView {
         } else {
             drawn = []
         }
-        if due { redraw() }
+        if unseen { drawn = [] } else if due { redraw(copy: !gentle || still) }
     }
 
     /// Everything a frame shows, as numbers, so one that would look just like the last needn't be drawn. Each is
@@ -2382,7 +2421,8 @@ final class Twins: NSView {
 
     // MARK: Drawing
 
-    override func draw(_ dirtyRect: NSRect) { if inButton { render() } }     // (beside the button, they're on the canvas)
+    /// The view draws only for snapshots (the copies on other menu bars): on screen, the canvas has it already.
+    override func draw(_ dirtyRect: NSRect) { if inButton, NSGraphicsContext.current?.isDrawingToScreen == false { render() } }
 
     /// The twins as they are just now, into whichever graphics context is current: the view's, or the canvas's.
     fileprivate func render() {
@@ -2848,7 +2888,7 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
         twins.onSquabble = { [weak self] in self?.onSquabble?() }
         twins.onFree = { [weak self] in self?.refresh() }
         inkWatch = item.button?.observe(\.effectiveAppearance) { [twins] _, _ in
-            MainActor.assumeIsolated { twins.redraw() }
+            MainActor.assumeIsolated { twins.redraw(copy: false) }      // (see Twins.viewDidChangeEffectiveAppearance)
         }
         // A display plugged in or out, or the menu bar's window moved or resized: sit down again.
         for name in [NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {

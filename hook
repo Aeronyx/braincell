@@ -1,8 +1,9 @@
 #!/bin/sh
 # Braincell's Claude Code hook: hook <what happened>, with the event JSON on stdin.
 # Keeps one small log per session that is mid-turn, for the app to read. It stores tool names,
-# Claude's one-line command descriptions, its to-do list and the names of the models you've used:
-# never prompts, code or commands. It prints nothing and never touches the network.
+# Claude's one-line command descriptions, its to-do list, whether a git push went through, and the
+# names of the models you've used: never prompts, code or commands. It prints nothing and never
+# touches the network.
 umask 077
 home="${BRAINCELL_HOME:-$HOME/.braincell}"
 dir="$home/busy"
@@ -28,7 +29,29 @@ case "$1" in
   wait) [ -e "$log" ] && echo wait >> "$log" && ping ;;                 # Claude is asking for permission
   tidy) [ -e "$log" ] && echo tidy >> "$log" && ping ;;                 # Claude is compacting its context
   beat) if [ "$(tail -c 5 "$log" 2>/dev/null)" = wait ]; then echo done >> "$log"; ping
-        else touch -c "$log" 2>/dev/null; fi ;;                         # a tool finished: still going
+        else touch -c "$log" 2>/dev/null; fi                            # a tool finished: still going
+        name=${event#*\"tool_name\"}; name=${name#*\"}; name=${name%%\"*}
+        [ "$name" = Bash ] && [ -e "$log" ] || exit 0                   # was it a git push, and did it go through?
+        cmd=${event#*\"command\"}; cmd=${cmd#*\"}; cmd=${cmd%%\",*}; cmd=${cmd%%\"\}*}
+        case "$cmd" in *push*) ;; *) exit 0 ;; esac
+        set -f; set -- $(printf '%s' "$cmd" | sed 's/\\n/ ; /g; s/[;&|()]/ ; /g'); set +f     # its commands, word by word
+        at=start found=
+        for w; do                                                       # one of them git [options] push, not a dry run?
+          case "$at:$w" in
+            *:\;) [ "$at" = push ] && found=1; at=start ;;
+            start:*=*) ;;
+            start:git) at=git ;;
+            git:-C|git:-c) at=arg ;;
+            arg:*) at=git ;;
+            git:push) at=push ;;
+            git:-*|push:*) [ "$w" = -n ] || [ "$w" = --dry-run ] && at=other ;;
+            *) at=other ;;
+          esac
+        done
+        [ "$at" = push ] && found=1
+        [ -n "$found" ] || exit 0
+        case "$event" in *'[rejected]'*|*'error:'*|*'fatal:'*|*'up-to-date'*|*'"interrupted":true'*|*'"interrupted": true'*) ;;
+          *) echo push >> "$log"; ping ;; esac ;;
   idle) rm -f "$log" "$home/spent" ;;                                   # the turn ended
   quit) rm -f "$log" ;;                                                 # the session ended, or sat idle
   fail) case "$event" in *\"rate_limit\"*) : > "$home/spent" ;; esac    # the turn died: out of usage?

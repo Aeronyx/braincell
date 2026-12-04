@@ -104,6 +104,7 @@ struct Mind: Equatable {
     var doing = Doing.think
     var label: String?      // a few words from Claude's own to-do list or command description
     var ticked = 0          // to-do items finished this turn
+    var pushed = 0          // and pushes that went through
     var mood = Mood.fine
 
     var words: String {
@@ -142,13 +143,14 @@ struct Session {
     var doing = Doing.think
     var task: String?               // the to-do item Claude says it's on
     var purpose: String?            // what Claude says the current command or subagent is for
-    var ticked = 0
+    var ticked = 0, pushed = 0
     var plan: [String] = [], at = 0 // desktop app task list: its steps, and the current one
     var tasks: [String] = []        // CLI task list: created in order, then addressed by number
 
     mutating func apply(_ line: String) {
         switch line {
-        case "prompt": doing = .think; task = nil; purpose = nil; ticked = 0
+        case "prompt": doing = .think; task = nil; purpose = nil; ticked = 0; pushed = 0
+        case "push": pushed += 1
         case "wait": doing = .wait
         case "done": if doing == .wait { doing = .think }
         case "tidy": doing = .tidy
@@ -191,7 +193,7 @@ struct Session {
         }
     }
 
-    var mind: Mind { Mind(busy: true, doing: doing, label: (task ?? purpose).flatMap(brief), ticked: ticked) }
+    var mind: Mind { Mind(busy: true, doing: doing, label: (task ?? purpose).flatMap(brief), ticked: ticked, pushed: pushed) }
 }
 
 // MARK: - The twins
@@ -253,7 +255,7 @@ final class Twins: NSView {
     // is full, on tiptoe behind (drawn fainter, their paws out of sight). Mine is solid, my friends' outlined.
     private struct Twin { let x, width, top, eyeGap, eyeY, paw, scale: CGFloat }
     private var looks = Array(repeating: Look.plain, count: Twins.seats)
-    func setLook(_ who: Int, _ look: Look) { if looks[who] != look { looks[who] = look; needsDisplay = true } }
+    func setLook(_ who: Int, _ look: Look) { if looks[who] != look { looks[who] = look; redraw() } }
 
     // Tweened poses, for each seat. paws, up, cellUp: 0 = below the ledge, 1 = in place. sink: 1 = dozing low.
     // lid: 1 = eyes shut. ko: 1 = eyes crossed out. x: where it stands. rise: how far up on its toes it is, at the back.
@@ -305,6 +307,8 @@ final class Twins: NSView {
     private var twinkle: CFTimeInterval = -60, nextTwinkle: CFTimeInterval = 0
     private var sweep: CGFloat = 1                          // which way something drifting by overhead goes
     private var surf: [Int] = []                            // crowd-surfing: the heads it has still to go over
+    private enum Season { case none, pumpkin, snow }
+    private var season = Season.none, cheered = 0           // Halloween, or Christmas; and the last New Year they saw in
     private var middle: CGFloat = 0                         // a huddle: where they all lean in to
 
     // A gesture is one short burst of movement by one twin.
@@ -320,7 +324,9 @@ final class Twins: NSView {
         case whisper, hear, poke, poked, copycat    // little things between two little ones side by side
         case pat, patted, stare, blinks, duck, startle, watch, clap, show, ooh, volley, returnIt, glance
         case tickle, squirm, jinx, brainwave, sing, join, paper, rock, huff, cheer
-        case bob, huddle                            // everyone together: the wave, and a huddle
+        case bob, huddle, cheese                    // everyone together: the wave, a huddle, and a photo
+        case flick, wiggle, signal, bloom, primp, bunny     // each look's own habit (see fidgets)
+        case ship, blown, marvel                    // a push; the big one's sneeze; fireworks
         case tip, blow, offer, take, nudge, beckon, fumble, thanks     // ways the little ones pass the braincell, and get it
         case squabble
     }
@@ -345,9 +351,10 @@ final class Twins: NSView {
     // Little things that drift away from a twin: a sleeper's z, a bead of sweat, a whistled note, a heart. drift: how far
     // it goes sideways. gone: how far through its life it's snuffed out (caught, by whoever's paw `by` is).
     private struct Wisp {
-        enum Kind { case z, sweat, note, heart }
+        enum Kind { case z, sweat, note, heart, spark, flash, snow }
         let who: Int, kind: Kind, x, y, side, size: CGFloat, start: CFTimeInterval
         var drift: CGFloat = 1.4, gone: CGFloat = 1, by = -1
+        var vx: CGFloat = 0, vy: CGFloat = 0, fall: CGFloat = 0, drag: CGFloat = 0, life = 2.4, lit = false    // a spark: how it flies, and falls (with drag, as fast as it falls at most); how long any lasts; braincell-coloured
     }
     private static let caught: CGFloat = 0.63       // where a z is caught, through its life
     private var wisps: [Wisp] = []
@@ -356,12 +363,46 @@ final class Twins: NSView {
     private var frames: Timer?, rate = 0.0, drawn: [CGFloat] = []      // the frame clock, how fast it ticks, and the last frame drawn, as numbers (see sight)
     private var life: Timer?
     weak var button: NSView?    // the status item's button knows whether the menu bar is light or dark
-    var edge: CGFloat? { didSet { if edge != oldValue { needsDisplay = true } } }      // where the menu bar slot ends, on the right
-    var inButton = false { didSet { if inButton != oldValue { needsDisplay = true } } } // living in the status item's button: its bottom edge is the ledge
+    var edge: CGFloat? { didSet { if edge != oldValue { redraw() } } }      // where the menu bar slot ends, on the right
+    var inButton = false {      // living in the status item's button: its bottom edge is the ledge
+        didSet { if inButton != oldValue { canvas.isHidden = inButton; needsDisplay = true; canvas.setNeedsDisplay() } }
+    }
+
+    // How a frame gets to the menu bar. Were the view itself to draw it, macOS would take a fresh snapshot of the
+    // whole status item (twice: light and dark) for copies of it elsewhere, every frame, and on macOS 27 that costs
+    // ten times what drawing the twins does. So beside the button (one display) they're drawn onto a layer of their
+    // own, which the menu bar shows as it is, and nothing else is redrawn. In the button (more than one display),
+    // the other menu bars' copies are those snapshots, so there the view draws, and the copies keep up.
+    private final class Canvas: NSObject, CALayerDelegate {
+        weak var twins: Twins?
+        func draw(_ layer: CALayer, in ctx: CGContext) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            MainActor.assumeIsolated { twins?.render() }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }     // a frame simply replaces the last
+    }
+    private let canvas = CALayer(), painter = Canvas()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        painter.twins = self
+        canvas.delegate = painter
+        canvas.frame = bounds
+        layer?.addSublayer(canvas)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    /// Shows the next frame, as soon as it can be.
+    func redraw() { if inButton { needsDisplay = true } else { canvas.setNeedsDisplay() } }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }   // clicks belong to the status item
-    override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
-    override func viewDidChangeBackingProperties() { needsDisplay = true }    // moved to a display with sharper or coarser pixels
+    override func viewDidChangeEffectiveAppearance() { redraw() }
+    override func viewDidChangeBackingProperties() { canvas.contentsScale = window?.backingScaleFactor ?? 2; redraw() }    // moved to a display with sharper or coarser pixels
+    override func viewDidMoveToWindow() { canvas.contentsScale = window?.backingScaleFactor ?? 2; redraw() }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); canvas.frame = bounds; redraw() }
 
     private var now: CFTimeInterval { CACurrentMediaTime() }
     private func rest(_ who: Int) -> Double { (showOff ? 3 : 30) * (who == 2 ? 1.5 : 1) }    // how long a twin keeps still after acting out its work
@@ -376,13 +417,24 @@ final class Twins: NSView {
         var all: [(Move, Double)] = [(.hum, 3.4), (.scratch, 2.4), (.hop, 1.5), (.sneeze, 2.0), (.hiccup, 2.6), (.slowBlink, 3.0), (.peer, 3.0),
                                      (.giggle, 2.4), (.eureka, 2.6), (.sigh, 2.8)]
         if who != 2 { all += [(.whistle, 3.4), (.bashful, 3.4), (.wink, 2.0)] }
+        if who != 2 {       // and a habit of its own look's, twice as likely as any of those (a sprout's is to flower when a to-do is done)
+            let paws = !behind.contains(who)
+            switch looks[who] {
+            case .cat: all += [(.flick, 2.2), (.flick, 2.2)]
+            case .bear: all += [(.wiggle, 2.6), (.wiggle, 2.6)]
+            case .antenna: all += [(.signal, 2.8), (.signal, 2.8)]
+            case .bow where paws: all += [(.primp, 3.0), (.primp, 3.0)]
+            case .plain where paws: all += [(.bunny, 3.2), (.bunny, 3.2)]
+            default: break
+            }
+        }
         if who != 2, behind.contains(who) { all.removeAll { $0.0 == .scratch } }       // (a paw it can't be seen to raise)
         if who != 2, !behind.contains(who), hop == nil, pose["perch"]! == 0, cell.has(who), !playing { all += [(.polish, 3.0), (.balance, 3.4)] }
         return all
     }
     private func free(_ who: Int) -> Bool { awake[who] && gesture[who] == nil && now >= settled[who] }      // (a musing doesn't count)
     private var playing: Bool {     // something the little ones are doing with the braincell, or under it: it stays put till they're done
-        !surf.isEmpty || gesture.contains { g in g.map { $0.cut == nil && [.show, .volley, .duck, .fumble, .pat, .polish, .balance].contains($0.move) } ?? false }
+        !surf.isEmpty || gesture.contains { g in g.map { $0.cut == nil && [.show, .volley, .duck, .fumble, .pat, .polish, .balance, .ship, .bunny].contains($0.move) } ?? false }
     }
     private func remember() { if (0..<Twins.seats).filter({ $0 != 2 && awake[$0] }).count > 1 { lastMet = Date() } }
     private var missed: Bool { lastMet.map { Date().timeIntervalSince($0) > (showOff ? 6 : 3600) } ?? true }   // it's been a while
@@ -426,7 +478,7 @@ final class Twins: NSView {
     // MARK: Coming and going
 
     func setCentered(_ on: Bool, animated: Bool) {
-        if animated { move("center", to: on ? 1 : 0, over: 0.5) } else { pose["center"] = on ? 1 : 0; needsDisplay = true }
+        if animated { move("center", to: on ? 1 : 0, over: 0.5) } else { pose["center"] = on ? 1 : 0; redraw() }
     }
 
     /// Where everyone goes: the slot's width, and each one's spot (from the left of the widest slot) and rise. Mine
@@ -637,7 +689,9 @@ final class Twins: NSView {
                 let hello: Move = missed ? .hug : behind.contains(a) || behind.contains(b) ? .greet : .bump
                 for (who, other) in [(a, b), (b, a)] { start(hello, on: who, for: hello == .hug ? 2.4 : hello == .greet ? 1.1 : 0.6, aim: other) }
                 if hello == .hug { heart(a, with: b, at: 0.4) }
-                if newcomer != nil { for who in little where who != a && who != b && awake[who] && rarely(2) { start(.glance, on: who, for: 1.1, aim: a) } }
+                if newcomer != nil {        // the rest glance over (a feeler picks it up)
+                    for who in little where who != a && who != b && awake[who] && rarely(2) { start(looks[who] == .antenna ? .signal : .glance, on: who, for: looks[who] == .antenna ? 2.8 : 1.1, aim: a) }
+                }
             } else if let who = [a, b].first(where: { awake[$0] }), newcomer == nil || newcomer == who {
                 start(.peek, on: who, for: 1.4, aim: who == a ? b : a)
             }
@@ -683,7 +737,7 @@ final class Twins: NSView {
             }
             dropOff(who, after: wait)
             placeCell(tossedAfter: toss)
-            if let beside, rarely(2) {         // the one beside it, if it's up, sometimes watches it nod off, and smiles
+            if let beside, mood[who] != .spent, rarely(2) {         // the one beside it, if it's up, sometimes watches it nod off, and smiles
                 after(wait + 1.2) { [weak self] in if let self, !self.awake[who], self.free(beside) { self.start(.aww, on: beside, for: 3.4, aim: who) } }
             }
         }
@@ -733,20 +787,59 @@ final class Twins: NSView {
         guard here[who] else { return }
         if awake[who] { relax(who) } else if wasSpent != (feels == .spent) { dropOff(who, after: 0) }
         if feels == .fresh { holder = who; nextTwinkle = 0; placeCell(); sparkle() }    // it gets to show off the braincell
+        if feels == .spent { console(who) }
+    }
+
+    /// Out of usage: once it has slumped, the little one beside it strokes its head (or the big one, right behind
+    /// it, gives it a pat). There, there. It feels a little better.
+    private func console(_ who: Int, tries: Int = 3) {
+        after(2.6) { [weak self] in
+            guard let self, who != 2, self.here[who], self.mood[who] == .spent, !self.awake[who], !self.behind.contains(who), self.gesture[who] == nil else { return }
+            let big = self.here[2] && self.free(2) && abs(self.place(who) - self.place(2)) < 14, o = self.nearest(who, sameRow: true).flatMap { self.free($0) ? $0 : nil }
+            if big, o == nil || self.rarely(2) {
+                self.start(.pat, on: 2, for: 2.8 / Twins.heavy, aim: who)
+            } else if let o {
+                self.start(.stroke, on: o, for: 3.4, aim: who); self.start(.dream, on: who, for: 3.4, aim: o); self.heart(who, at: 0.55)
+            } else if tries > 1 {
+                self.console(who, tries: tries - 1)         // nobody has a moment: in a moment
+            }
+        }
     }
 
     /// A to-do item is done. The little one beside it, if it has a moment, sometimes cheers; or the big one,
     /// if it's right behind it, reaches over and gives it a pat on the head: well done.
     func tick(_ who: Int) {
         guard awake[who] else { return }
-        interrupt(who, with: .glad, for: 1.4)
+        let bloom = who != 2 && looks[who] == .sprout, length = bloom ? 2.4 : 1.4
+        interrupt(who, with: bloom ? .bloom : .glad, for: length)
         if who != 2, here[2], free(2), !behind.contains(who), abs(place(who) - place(2)) < 14, rarely(5) {
-            after(1.45) { [weak self] in
+            after(length + 0.05) { [weak self] in
                 guard let self, self.free(2), self.here[who], self.awake[who], self.gesture[who] == nil else { return }
                 self.start(.pat, on: 2, for: 2.8 / Twins.heavy, aim: who); self.start(.patted, on: who, for: 2.8, aim: 2)
             }
         } else if who != 2, let o = nearest(who), free(o), rarely(3) {
             after(0.3) { [weak self] in if let self, self.free(o) { self.start(.cheer, on: o, for: 2.2, aim: who) } }
+        }
+    }
+
+    /// Its Claude has just pushed: it springs up with its paws in the air, and confetti flies. The little one
+    /// beside it cheers, the others look over, and the big one nods.
+    func ship(_ who: Int) {
+        guard here[who], awake[who] else { return }
+        interrupt(who, with: .ship, for: 2.6)
+        for o in 0..<Twins.seats where o != who && here[o] && awake[o] && free(o) {
+            if o == 2 { start(.nod, on: 2, for: 1.3, aim: who) }
+            else if o == nearest(who) { after(0.4) { [weak self] in if let self, self.free(o) { self.start(.cheer, on: o, for: 2.2, aim: who) } } }
+            else if rarely(2) { start(.glance, on: o, for: 1.4, aim: who) }
+        }
+    }
+    private func confetti(_ who: Int) {
+        guard let g = gesture[who] else { return }
+        let t = body(who), from = g.start + 0.24 * g.length
+        for n in 0..<10 {
+            let angle = CGFloat.pi / 2 + .random(in: -0.8...0.8), speed = CGFloat.random(in: 14...19) * t.scale.squareRoot()
+            wisps.append(Wisp(who: who, kind: .spark, x: t.x + .random(in: -1.2...1.2), y: t.top + 2.2, side: Bool.random() ? 1 : -1, size: .random(in: 0.8...1.1),
+                              start: from + .random(in: 0...0.08), vx: cos(angle) * speed, vy: sin(angle) * speed, fall: 2.2, drag: 2.4, life: 2.1, lit: n % 2 == 0))
         }
     }
 
@@ -851,6 +944,64 @@ final class Twins: NSView {
         for who in all { start(.huddle, on: who, for: 2.6 / slow(who)) }       // (all together, the big one too)
         guard let center = all.min(by: { abs(place($0) - middle) < abs(place($1) - middle) }), let g = gesture[center] else { return }
         wisps.append(Wisp(who: center, kind: .heart, x: middle, y: all.map { body($0).top }.max()! + 0.4, side: 0, size: 1, start: g.start + 0.4 * g.length, drift: 1))
+    }
+
+    /// The whole group out together, the first time today: once they all have a moment, they squeeze in and smile
+    /// out at you, and there's a flash.
+    func photo() { owed = (.cheese, []); settleUp() }
+    private func snap() {
+        let all = everyone
+        guard all.count >= 3, let first = all.first, let last = all.last else { return }
+        middle = (place(first) + place(last)) / 2
+        for who in all { start(.cheese, on: who, for: 3.4 / slow(who)) }
+        guard let g = gesture[first] else { return }
+        wisps.append(Wisp(who: first, kind: .flash, x: middle, y: all.map { body($0).top }.max()! + 3.4, side: 0, size: 1, start: g.start + 0.56 * g.length, life: 0.55))
+    }
+
+    /// The big one sneezes: the little ones in front of it are blown back a step.
+    private func blowOver() {
+        guard let g = gesture[2], g.move == .sneeze else { return }
+        let snap = g.start + 0.68 * g.length - now
+        for o in 0..<Twins.seats where o != 2 && here[o] && awake[o] && !behind.contains(o) && abs(place(o) - place(2)) < 16 {
+            after(max(0, snap - 0.12)) { [weak self] in if let self, self.free(o) { self.start(.blown, on: o, for: 2.0, aim: 2) } }
+        }
+    }
+
+    /// The big one, sound asleep, snores: a big z, and the little ones in front of it cover their ears.
+    private func rumble() {
+        start(.snore, on: 2, for: 3.8)
+        guard let g = gesture[2] else { return }
+        let size: CGFloat = 2, from = zFrom(2, 1, size: size)
+        wisps.append(Wisp(who: 2, kind: .z, x: from.x, y: from.y, side: 1, size: size, start: g.start + 0.46 * g.length))
+        for o in 0..<Twins.seats where o != 2 && here[o] && !behind.contains(o) && abs(place(o) - place(2)) < 16 {
+            after(max(0, g.start + 0.46 * g.length - 1.75 - now)) { [weak self] in
+                if let self, self.free(o), self.gesture[2]?.move == .snore { self.start(.ears, on: o, for: 3.8, aim: 2) }
+            }
+        }
+    }
+
+    /// Midnight on New Year's Day: fireworks over the ledge, and everyone who's up watches them, wide-eyed.
+    private func fireworks() {
+        let left = Twins.frame - arranged, held = cell.b.map { (place(cell.a) + place($0)) / 2 } ?? place(cell.a)
+        for n in 0..<4 {
+            var x = left + arranged * [0.3, 0.72, 0.46, 0.6][n]
+            if abs(x - held) < 5 { x += x < held ? -5 : 5 }      // (not right by the braincell: it isn't the one going off)
+            let at = now + 0.3 + 0.85 * Double(n), y: CGFloat = [19.5, 21, 18.5, 20.5][n]
+            for k in 0..<10 {
+                let angle = 2 * .pi * CGFloat(k) / 10 + .random(in: -0.15...0.15), speed = CGFloat.random(in: 3.4...4.4)
+                wisps.append(Wisp(who: mine, kind: .spark, x: x, y: y, side: 0, size: 0.75, start: at, vx: cos(angle) * speed, vy: sin(angle) * speed, fall: 3, life: 1.3, lit: true))
+            }
+        }
+        for who in 0..<Twins.seats where here[who] && awake[who] { interrupt(who, with: .marvel, for: 4.6 / slow(who)) }
+        run()
+    }
+
+    /// On Christmas Eve and Christmas Day, now and then, a snowflake drifts down past them.
+    private func snowflake() {
+        let left = Twins.frame - arranged
+        wisps.append(Wisp(who: mine, kind: .snow, x: left + .random(in: 0...arranged), y: 22, side: .random(in: 0...6.3), size: .random(in: 0.75...1.0),
+                          start: now + .random(in: 0...5), vy: -3.2, life: 7))
+        run()
     }
 
     /// A yawn. The little one beside it, if it's up, sometimes catches it, and now and then passes it on, along the ledge.
@@ -962,6 +1113,7 @@ final class Twins: NSView {
         guard up.count > 1, up.allSatisfy({ free($0) }) else { return }
         owed = nil
         if move == .five, up.count >= 4 { wave(); return }      // a crowd's hour together: the wave
+        if move == .cheese { snap(); return }
         var pairs: [(Int, Int)] = []
         if move == .hug {
             if owedPair.count == 2, owedPair.allSatisfy({ up.contains($0) }) { pairs = [(owedPair[0], owedPair[1])] }
@@ -1076,6 +1228,10 @@ final class Twins: NSView {
     private func liveALittle() {
         defer { scheduleLife() }
         guard scene == nil else { return }
+        let date = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: Date())
+        season = date.month == 10 && date.day == 31 ? .pumpkin : date.month == 12 && [24, 25].contains(date.day) ? .snow : .none
+        if date.month == 1, date.day == 1, date.hour == 0, (date.minute ?? 60) < 10, cheered != date.year { cheered = date.year ?? 0; fireworks() }
+        if season == .snow, (0..<Twins.seats).contains(where: { here[$0] }) { for _ in 0..<Int.random(in: 0...2) { snowflake() } }
         let up = (0..<Twins.seats).filter { awake[$0] }
         let rested = up.filter { free($0) && now - acted[$0] > rest($0) }
         let pairs = neighbours(among: rested)
@@ -1144,6 +1300,8 @@ final class Twins: NSView {
             sweat(who)
         } else if who != 2, gesture[who] == nil, Date().timeIntervalSince(slept[who]) > long(120), rarely(3) {
             stir(who)
+        } else if who == 2, gesture[2] == nil, Date().timeIntervalSince(slept[2]) > long(120), rarely(4) {
+            rumble()
         } else {
             let side = -facing(who), size: CGFloat = (mood[who] == .weary ? 1.5 : 1) * (who == 2 ? 1.35 : 1), from = zFrom(who, side, size: size)
             wisps.append(Wisp(who: who, kind: .z, x: from.x, y: from.y, side: who == 2 ? 1 : side, size: size, start: now))
@@ -1172,6 +1330,8 @@ final class Twins: NSView {
     private func start(_ move: Move, on who: Int, for length: Double, aim: Int = -1) {
         if gesture[who] != nil { queued[who] = (move, length, aim); return }    // never cut a movement short: it waits its turn
         gesture[who] = Gesture(move: move, start: max(now, settled[who]), length: length * slow(who), cut: nil, aim: aim)
+        if move == .ship { confetti(who) }                  // (what goes with it goes when it does)
+        if move == .sneeze, who == 2 { blowOver() }
         run()
     }
 
@@ -1359,14 +1519,15 @@ final class Twins: NSView {
             case .act, .juggle, .header, .admire, .seek, .hum, .scratch, .hop, .sneeze, .whisper, .hear, .poke, .poked, .copycat,
                  .pat, .patted, .stare, .blinks, .duck, .startle, .watch, .clap, .show, .ooh, .volley, .returnIt,
                  .hiccup, .slowBlink, .peer, .doze, .whistle, .polish, .balance, .stroke, .prod, .catchZ, .aww, .ears, .prop,
-                 .giggle, .eureka, .sigh, .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .bob, .huddle: acted[who] = now
+                 .giggle, .eureka, .sigh, .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .bob, .huddle,
+                 .cheese, .flick, .wiggle, .signal, .primp, .bunny, .ship, .blown, .marvel: acted[who] = now
             default: break
             }
             gesture[who] = nil; ended = true; finished[who] = now
             if let next = queued[who] { queued[who] = nil; start(next.move, on: who, for: next.length, aim: next.aim) }
         }
         if ended { settleUp(); placeCell() }
-        wisps.removeAll { now - $0.start >= 2.4 }
+        wisps.removeAll { now - $0.start >= $0.life }
         let still = tweens.isEmpty && hop == nil && !gesture.contains(where: { $0 != nil }) && !musing.contains(where: { $0 != nil }) && now - twinkle > 1.4
         // The big one's gestures, and anyone's blinks and musings, are so small that 30 frames a second will do (in a crowd, 20);
         // a z drifts so slowly that 20 will. The clock ticks only as fast as that, and stops once nothing moves.
@@ -1381,17 +1542,25 @@ final class Twins: NSView {
         } else {
             drawn = []
         }
-        if due { needsDisplay = true }
+        if due { redraw() }
     }
 
-    /// Everything a frame shows, as numbers, so one that would look just like the last needn't be drawn.
+    /// Everything a frame shows, as numbers, so one that would look just like the last needn't be drawn. Each is
+    /// counted in steps of about a fifth of a Retina pixel's movement (a tenth of a point, or less than a degree, or
+    /// a twentieth of a smile): two frames no further apart than that look the same, so the second isn't drawn. On
+    /// a slow ease most frames are like that, and since every frame drawn also costs macOS a fresh snapshot of the
+    /// whole menu bar item, they're worth skipping. (The last frame of a movement is always drawn exactly.)
     private static let parts = ["cellUp", "perch", "center"] + (0..<Twins.seats).flatMap { i in ["paws", "up", "sink", "lid", "ko", "x", "rise", "reach"].map { $0 + "\(i)" } }
+    private static let partSteps: [CGFloat] = [0.006, 0.012, 0.012] + (0..<Twins.seats).flatMap { _ in [0.025, 0.008, 0.03, 0.06, 0.06, 0.1, 0.1, 0.1] }
+    private static let limbSteps: [CGFloat] = [1, 0.08, 0.08, 0.08, 0.6, 0.08, 0.08, 0.08, 0.08, 0.08, 0.05, 0.05, 0.04, 0.04, 0.1, 0.05, 0.05, 0.05,
+                                               0.008, 0.008, 0.04, 0.08, 0.08, 0.006, 0.006, 0.08, 0.08, 0.08, 0.08, 0.05, 0.08, 0.05, 0.05, 0.05]
     private func sight(at now: CFTimeInterval) -> [CGFloat] {
-        var all = Twins.parts.map { pose[$0]! } + [CGFloat(cell.a), CGFloat(cell.b ?? -1)]
+        var all = zip(Twins.parts, Twins.partSteps).map { (pose[$0.0]! / $0.1).rounded() } + [CGFloat(cell.a), CGFloat(cell.b ?? -1)]
         for i in 0..<Twins.seats where pose["up\(i)"]! > 0 || pose["paws\(i)"]! > 0 {
             let l = limbs(i, at: now)
-            all += [CGFloat(i), l.gazeX, l.gazeY, l.head, l.tilt, l.lean, l.pawX.0, l.pawX.1, l.pawY.0, l.pawY.1, l.squint, l.smile, l.mouth, l.squash, l.wide, l.frown,
-                    l.derp, l.daze, l.reach.x, l.reach.y, l.grip, l.rub.x, l.rub.y, l.pat.x, l.pat.y, l.tap, l.along, l.toy.x, l.toy.y, l.shine, l.front, l.wink]
+            let shows = [CGFloat(i), l.gazeX, l.gazeY, l.head, l.tilt, l.lean, l.pawX.0, l.pawX.1, l.pawY.0, l.pawY.1, l.squint, l.smile, l.mouth, l.squash, l.wide, l.frown,
+                         l.derp, l.daze, l.reach.x, l.reach.y, l.grip, l.rub.x, l.rub.y, l.pat.x, l.pat.y, l.tap, l.along, l.toy.x, l.toy.y, l.shine, l.front, l.wink, l.fuss, l.glow]
+            all += zip(shows, Twins.limbSteps).map { ($0 / $1).rounded() }
         }
         return all
     }
@@ -1413,6 +1582,8 @@ final class Twins: NSView {
         var shine: CGFloat = 0                          // a glint on the braincell, once it's polished
         var front: CGFloat = 0                          // 1 = it looks out at you, and not to the braincell
         var wink: CGFloat = 0                           // shuts one eye: the right one (> 0), or the left (< 0)
+        var fuss: CGFloat = 0                           // what its look does: an ear flicks, ears wiggle, a feeler or a sprout sways, a bow tips (see adorn)
+        var glow: CGFloat = 0                           // ...a feeler's bobble lights up, or a sprout flowers
     }
 
     /// Where everything is on a twin just now: what it's doing, and whatever it's musing on, over the top.
@@ -1829,6 +2000,55 @@ final class Twins: NSView {
         case .huddle:           // leans in toward the middle with the rest of them, and holds it a moment
             let close = smooth(min(p, 1 - p) * 3) * fade, inward = max(-1, min(1, (middle - place(who)) / 7))
             l.lean = 1.5 * inward * close; l.tilt = -7 * inward * close + wave(2) * close; l.smile = ease; l.squint = 0.3 * close
+        case .cheese:           // a group photo: it squeezes in toward the middle and smiles out at you, and blinks at the flash
+            let close = smooth(min(p, 1 - p) * 3.5) * fade, inward = max(-1, min(1, (middle - place(who)) / 7))
+            l.lean = 1.1 * inward * close; l.tilt = -5 * inward * close; l.front = close; l.gazeY = -0.2 * close; l.head = 0.2 * close
+            l.smile = close; l.squint = 0.2 * close + 0.8 * k((0.56, 0), (0.6, 1), (0.66, 0))
+        case .flick:            // a cat's ear twitches back, twice, at something only it heard off to one side; then a slow blink
+            let side = -toward, look = k((0.04, 0), (0.18, 1), (0.74, 1), (0.9, 0))
+            l.fuss = side * [0.3, 0.5].map { pow(max(0, 1 - abs(p - $0) / 0.07), 2) }.reduce(0, +) * fade
+            l.gazeX = 0.7 * side * look; l.gazeY = 0.2 * look; l.tilt = -2.5 * side * look; l.squint = 0.9 * k((0.72, 0), (0.8, 1), (0.88, 1), (0.96, 0))
+        case .wiggle:           // a bear wiggles its ears at you, one and then the other, very pleased with itself
+            let on = k((0.04, 0), (0.16, 1), (0.8, 1), (0.94, 0))
+            l.fuss = sin(p * 8 * .pi) * on; l.front = on; l.gazeY = -0.15 * on; l.smile = 0.9 * on; l.squint = 0.3 * on
+            l.tilt = 1.5 * sin(p * 4 * .pi) * on; l.head = 0.15 * on
+        case .signal:           // its feeler picks something up: it quivers, its bobble lights up, it looks up at it, and beams
+            let u = max(0, p - 0.1), up = k((0.14, 0), (0.26, 1), (0.7, 1), (0.84, 0))
+            l.fuss = p > 0.1 ? sin(u * 26 * .pi) * exp(-5 * u) * fade : 0; l.glow = k((0.12, 0), (0.24, 1), (0.66, 1), (0.86, 0))
+            l.wide = 0.7 * k((0.1, 0), (0.15, 1), (0.3, 1), (0.4, 0)); l.front = up; l.gazeY = 0.75 * up; l.gazeX = 0.45 * up; l.tilt = -2 * up
+            l.smile = k((0.5, 0), (0.62, 1), (0.88, 1), (1, 0)); l.head = 0.25 * hump(0.1, 0.12)
+        case .bloom:            // a to-do is done, and its sprout flowers: it beams up at it
+            l.glow = k((0.08, 0), (0.28, 1), (0.74, 1), (0.96, 0)); l.fuss = 0.6 * hump(0.06, 0.3)
+            l.smile = ease; l.squint = 0.3 * ease; l.head = 0.5 * bell; l.front = ease; l.gazeY = 0.6 * ease; l.gazeX = -0.35 * ease
+        case .primp:            // its bow has slipped: it reaches up and sets it straight, and gives you a look
+            let reach = k((0.08, 0), (0.26, 1), (0.64, 1), (0.8, 0)), fix = k((0.28, 0), (0.32, 1), (0.56, 1), (0.6, 0))
+            l.pawY.0 = 7.0 * reach; l.pawX.0 = 0.9 * reach + 0.3 * sin(p * 12 * .pi) * fix
+            l.fuss = k((0, 0), (0.16, 0.9), (0.3, 0.9), (0.44, -0.3), (0.54, 0.12), (0.62, 0))
+            l.tilt = 4 * reach; l.gazeX = -0.15 * reach; l.gazeY = 0.3 * reach
+            l.front = k((0.7, 0), (0.8, 1), (0.92, 1), (1, 0)); l.smile = k((0.66, 0), (0.78, 1), (0.92, 1), (1, 0))
+        case .bunny:            // nothing on its head: it puts its paws up there for ears, and wiggles them at you
+            let up = k((0.04, 0), (0.2, 1), (0.76, 1), (0.92, 0)), flop = sin(p * 9 * .pi) * k((0.24, 0), (0.3, 1), (0.66, 1), (0.72, 0)), b = body(who)
+            l.pawY = ((b.top - 0.1 + 0.5 * flop) * up, (b.top - 0.1 - 0.5 * flop) * up); l.pawX = ((b.paw - 2.7) * up, (2.7 - b.paw) * up)
+            l.front = k((0.1, 0), (0.22, 1), (0.84, 1), (0.96, 0)); l.smile = k((0.2, 0), (0.32, 1), (0.88, 1), (1, 0)); l.squint = 0.35 * up
+            l.head = 0.2 * shakes(0.76, 0.18, 2)
+            if cell.has(who), hop == nil { l.toy = (0, 1.3 * up) }
+        case .ship:             // its Claude has pushed: a crouch, and up it springs with its paws in the air (and the braincell with it)
+            let crouch = k((0.02, 0), (0.14, 1), (0.22, 0)), up = k((0.16, 0), (0.3, 1), (0.7, 1), (0.88, 0)), land = k((0.84, 0), (0.9, 1), (1, 0))
+            let jig = shakes(0.32, 0.36, 3)
+            l.squash = 0.45 * crouch + 0.35 * land; l.head = 1.5 * up - 0.4 * crouch + 0.3 * jig
+            l.pawY = ((4.4 + 0.5 * jig) * up, (4.4 + 0.5 * jig) * up); l.pawX = (-0.9 * up, 0.9 * up)
+            l.smile = up; l.squint = 0.5 * up; l.front = up; l.gazeY = 0.3 * up
+            if cell.has(who), hop == nil { l.toy = (0, 3.6 * k((0.18, 0), (0.34, 1), (0.62, 1), (0.8, 0))) }
+        case .blown:            // the big one sneezes on it: blown back, eyes screwed shut; it shakes it off, and gives the big one a look
+            let away: CGFloat = place(who) >= place(2) ? 1 : -1, blow = k((0.03, 0), (0.09, 1), (0.32, 1), (0.5, 0))
+            let wobble = p > 0.5 && p < 0.68 ? sin(.pi * 6 * (p - 0.5) / 0.18) * fade : 0, look = k((0.66, 0), (0.74, 1), (0.92, 1), (1, 0))
+            l.lean = 1.4 * away * blow; l.tilt = -11 * away * blow + 4 * wobble; l.squint = 0.9 * blow; l.head = -0.4 * blow
+            l.gazeX = -0.85 * away * look; l.gazeY = 0.3 * look; l.frown = 0.55 * k((0.7, 0), (0.78, 1), (0.9, 1), (0.97, 0))
+        case .marvel:           // fireworks: it looks up, eyes wide, following them, and smiles
+            let up = k((0.03, 0), (0.12, 1), (0.88, 1), (0.98, 0))
+            l.front = up; l.gazeY = 0.8 * up; l.gazeX = 0.5 * sin(p * 3 * .pi + CGFloat(who)) * up; l.head = 0.35 * up
+            l.wide = 0.6 * k((0.06, 0), (0.12, 1), (0.5, 1), (0.6, 0)); l.smile = k((0.4, 0), (0.55, 1), (0.9, 1), (1, 0))
+            l.mouth = 0.25 * k((0.08, 0), (0.14, 1), (0.3, 1), (0.38, 0))
         case .nod, .squabble:
             break
         }
@@ -1950,10 +2170,24 @@ final class Twins: NSView {
         case .sigh:             // a long, slow sigh: up, and out, and it sinks a little
             l.head = k((0.04, 0), (0.36, 0.45), (0.52, -0.25), (0.8, -0.25), (0.98, 0)); l.squint = 0.6 * k((0.38, 0), (0.52, 1), (0.8, 1), (0.95, 0))
             l.squash = 0.2 * k((0.4, 0), (0.52, 1), (0.8, 1), (0.95, 0)); l.mouth = 0.45 * k((0.36, 0), (0.42, 1), (0.52, 1), (0.58, 0))
+        case .snore:            // sound asleep: a long breath in, and a snore that rattles it
+            l.head = 0.6 * k((0.05, 0), (0.38, 1), (0.44, 1), (0.5, -0.3), (0.64, 0)); l.squash = 0.3 * k((0.43, 0), (0.47, 1), (0.6, 0))
+            l.mouth = 0.4 * k((0.36, 0), (0.42, 1), (0.48, 1), (0.54, 0))
+        case .ship:             // its Claude has pushed: it hauls both paws up high, and very nearly grins
+            l.pawY = (5.8 * ease, 5.8 * ease); l.pawX = (-1.4 * ease, 1.4 * ease); l.head = 0.6 * ease; l.smile = 0.8 * ease; l.squint = 0.3 * ease; l.front = ease
+        case .marvel:           // fireworks: it looks up, eyes wide, and lets itself smile
+            let up = k((0.03, 0), (0.14, 1), (0.88, 1), (0.98, 0))
+            l.front = up; l.gazeY = 0.6 * up; l.gazeX = 0.35 * sin(p * 2 * .pi) * up; l.wide = 0.4 * k((0.06, 0), (0.14, 1), (0.5, 1), (0.6, 0))
+            l.smile = 0.6 * k((0.45, 0), (0.6, 1), (0.9, 1), (1, 0))
+        case .cheese:           // a group photo: it leans in, stands tall, and smiles (a little)
+            let inward = max(-1, min(1, (middle - place(2)) / 7))
+            l.lean = 0.4 * inward * ease; l.front = ease; l.smile = 0.7 * ease; l.head = 0.25 * ease; l.gazeY = -0.2 * ease
+            l.squint = 0.6 * k((0.56, 0), (0.6, 1), (0.66, 0))
         case .bump, .five, .hug, .juggle, .squabble, .whisper, .hear, .poke, .poked, .copycat, .glance, .patted, .stare, .blinks, .duck, .startle,
              .watch, .clap, .show, .ooh, .volley, .returnIt, .tip, .blow, .offer, .take, .nudge, .beckon, .fumble, .thanks,
-             .whistle, .polish, .balance, .stroke, .prod, .catchZ, .aww, .ears, .prop, .dream, .jostled, .snore, .slump,
-             .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .huff, .cheer:
+             .whistle, .polish, .balance, .stroke, .prod, .catchZ, .aww, .ears, .prop, .dream, .jostled, .slump,
+             .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .huff, .cheer,
+             .flick, .wiggle, .signal, .bloom, .primp, .bunny, .blown:
             break       // just the little ones
         }
         return l
@@ -2148,7 +2382,10 @@ final class Twins: NSView {
 
     // MARK: Drawing
 
-    override func draw(_ dirtyRect: NSRect) {
+    override func draw(_ dirtyRect: NSRect) { if inButton { render() } }     // (beside the button, they're on the canvas)
+
+    /// The twins as they are just now, into whichever graphics context is current: the view's, or the canvas's.
+    fileprivate func render() {
         let dark = (button ?? self).effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         // The ledge: the menu bar's bottom edge, or a line level with the other icons (in the button, its
         // bottom edge is that line already). Below it is clipped away.
@@ -2174,8 +2411,10 @@ final class Twins: NSView {
     }
 
     /// What sets a little one apart, on its dome (see dome): shapes to fill, and lines to draw, in the same ink as the rest of it.
-    static func adorn(_ look: Look, _ cx: CGFloat, _ wide: CGFloat, _ top: CGFloat) -> (fill: NSBezierPath, lines: NSBezierPath) {
-        let fill = NSBezierPath(), lines = NSBezierPath()
+    /// fuss and glow: what its habit is doing to it (see Limbs). droop: 1 = asleep.
+    static func adorn(_ look: Look, _ cx: CGFloat, _ wide: CGFloat, _ top: CGFloat, fuss: CGFloat = 0, glow: CGFloat = 0, droop: CGFloat = 0)
+        -> (fill: NSBezierPath, lines: NSBezierPath, lit: NSBezierPath) {
+        let fill = NSBezierPath(), lines = NSBezierPath(), lit = NSBezierPath()       // lit: in the braincell's colour, as strong as glow
         lines.lineWidth = 0.6; lines.lineCapStyle = .round; lines.lineJoinStyle = .round
         let shoulder = top - wide * 0.95
         let c = [NSPoint(x: cx - wide, y: shoulder), NSPoint(x: cx - wide, y: shoulder + wide * 0.55), NSPoint(x: cx - wide * 0.56, y: top), NSPoint(x: cx, y: top)]
@@ -2194,35 +2433,45 @@ final class Twins: NSView {
         switch look {
         case .plain:
             break
-        case .cat:          // two pointed ears, tipped out a little
+        case .cat:          // two pointed ears, tipped out a little (one flicks back, now and then)
             for right in [false, true] {
                 let (p, n) = on(0.5, right: right), side: CGFloat = right ? 1 : -1
                 let along = CGVector(dx: n.dy * side, dy: -n.dx * side)
                 let lx = n.dx - 0.25 * along.dx * side, ly = n.dy - 0.25 * along.dy * side, ll = hypot(lx, ly), ux = lx / ll, uy = ly / ll
-                fill.move(to: NSPoint(x: p.x - along.dx * 1.45 - ux * 0.5, y: p.y - along.dy * 1.45 - uy * 0.5))
-                fill.line(to: NSPoint(x: p.x + ux * 2.3, y: p.y + uy * 2.3))
-                fill.line(to: NSPoint(x: p.x + along.dx * 1.45 - ux * 0.5, y: p.y + along.dy * 1.45 - uy * 0.5))
-                fill.close()
+                let ear = NSBezierPath()
+                ear.move(to: NSPoint(x: p.x - along.dx * 1.45 - ux * 0.5, y: p.y - along.dy * 1.45 - uy * 0.5))
+                ear.line(to: NSPoint(x: p.x + ux * 2.3, y: p.y + uy * 2.3))
+                ear.line(to: NSPoint(x: p.x + along.dx * 1.45 - ux * 0.5, y: p.y + along.dy * 1.45 - uy * 0.5))
+                ear.close()
+                if fuss * side > 0 {    // flicked back, about its root
+                    var turn = AffineTransform(translationByX: p.x, byY: p.y); turn.rotate(byDegrees: -side * 40 * fuss * side); turn.translate(x: -p.x, y: -p.y)
+                    ear.transform(using: turn)
+                }
+                fill.append(ear)
             }
-        case .bear:         // two round ears
+        case .bear:         // two round ears (that wiggle, now and then)
             for right in [false, true] {
-                let (p, n) = on(0.42, right: right), o = NSPoint(x: p.x + n.dx * 0.86, y: p.y + n.dy * 0.86)
+                let side: CGFloat = right ? 1 : -1, (p, n) = on(0.42, right: right), out = 0.86 + 0.55 * fuss * side
+                let o = NSPoint(x: p.x + n.dx * out, y: p.y + n.dy * out)
                 fill.appendOval(in: NSRect(x: o.x - 1.18, y: o.y - 1.18, width: 2.36, height: 2.36))
             }
-        case .antenna:      // a feeler on the right, with a bobble on the end
-            let (p, n) = on(0.72, right: true), end = NSPoint(x: p.x + n.dx * 2.4 + 0.3, y: p.y + n.dy * 2.4 + 0.4)
+        case .antenna:      // a feeler on the right, with a bobble on the end (it quivers, and lights up, when it picks something up)
+            let (p, n) = on(0.72, right: true), a = -0.45 * fuss
+            let dx = n.dx * 2.4 + 0.3, dy = n.dy * 2.4 + 0.4, end = NSPoint(x: p.x + dx * cos(a) - dy * sin(a), y: p.y + dx * sin(a) + dy * cos(a))
             lines.move(to: NSPoint(x: p.x - n.dx * 0.2, y: p.y - n.dy * 0.2)); lines.line(to: end)
             fill.appendOval(in: NSRect(x: end.x - 0.95, y: end.y - 0.95, width: 1.9, height: 1.9))
-        case .sprout:       // a sprout on the left, two leaves on a curly stem
-            let (p, n) = on(0.66), tip = NSPoint(x: p.x + n.dx * 0.9 - 0.5, y: p.y + 2.3)
+            if glow > 0 { lit.appendOval(in: NSRect(x: end.x - 0.95, y: end.y - 0.95, width: 1.9, height: 1.9)) }
+        case .sprout:       // a sprout on the left, two leaves on a curly stem (it wilts as it sleeps, and flowers when a to-do is done)
+            let (p, n) = on(0.66), tip = NSPoint(x: p.x + n.dx * 0.9 - 0.5 - 0.7 * droop + 0.45 * fuss, y: p.y + 2.3 - 0.8 * droop + 0.25 * fuss)
             lines.move(to: NSPoint(x: p.x - n.dx * 0.3, y: p.y - n.dy * 0.3))
-            lines.curve(to: tip, controlPoint1: NSPoint(x: p.x + n.dx * 0.5, y: p.y + 1.1), controlPoint2: NSPoint(x: tip.x + 0.5, y: tip.y - 0.7))
+            lines.curve(to: tip, controlPoint1: NSPoint(x: p.x + n.dx * 0.5, y: p.y + 1.1 - 0.4 * droop), controlPoint2: NSPoint(x: tip.x + 0.5, y: tip.y - 0.7 + 0.3 * droop))
             for (dx, turn) in [(CGFloat(-0.85), CGFloat(32)), (0.85, -24)] {
-                let leaf = NSBezierPath(ovalIn: NSRect(x: -1.0, y: -0.48, width: 2.0, height: 0.96))
-                var put = AffineTransform(translationByX: tip.x + dx, byY: tip.y + 0.2)
-                put.rotate(byDegrees: turn); leaf.transform(using: put); fill.append(leaf)
+                let leaf = NSBezierPath(ovalIn: NSRect(x: -1.0, y: -0.48, width: 2.0, height: 0.96)), out: CGFloat = dx < 0 ? 1 : -1
+                var put = AffineTransform(translationByX: tip.x + dx * (1 - 0.15 * droop), byY: tip.y + 0.2 - 0.35 * droop)
+                put.rotate(byDegrees: turn + out * (34 * droop - 16 * fuss)); leaf.transform(using: put); fill.append(leaf)
             }
-        case .bow:          // a bow, on the left
+            if glow > 0 { lit.appendOval(in: NSRect(x: tip.x - 0.85 * glow, y: tip.y + 0.75 - 0.85 * glow, width: 1.7 * glow, height: 1.7 * glow)) }
+        case .bow:          // a bow, on the left (it slips, now and then)
             let (p, n) = on(0.66), o = NSPoint(x: p.x + n.dx * 0.6, y: p.y + n.dy * 0.6)
             let bow = NSBezierPath()
             for side: CGFloat in [-1, 1] {
@@ -2230,9 +2479,9 @@ final class Twins: NSView {
             }
             bow.appendOval(in: NSRect(x: -0.7, y: -0.7, width: 1.4, height: 1.4))
             var put = AffineTransform(translationByX: o.x, byY: o.y)
-            put.rotate(byDegrees: 28); bow.transform(using: put); fill.append(bow)
+            put.rotate(byDegrees: 28 + 24 * fuss); bow.transform(using: put); fill.append(bow)
         }
-        return (fill, lines)
+        return (fill, lines, lit)
     }
 
     /// A twin as a menu's picture: a little one with its look, or the big one, solid if it's mine and
@@ -2327,14 +2576,14 @@ final class Twins: NSView {
         if cellUp < 1 { accent.setFill(); NSBezierPath(ovalIn: cellSpot).fill() }
 
         // Each twin: its head (and its look), and its face (eyes, and a mouth when it yawns). One on tiptoe at the back is drawn fainter.
-        struct Figure { let head, face, crosses, extra, lines: NSBezierPath; let ko, fade: CGFloat }
+        struct Figure { let head, face, crosses, extra, lines, lit: NSBezierPath; let ko, fade, glow: CGFloat }
         func figure(_ i: Int) -> Figure {
             let t = bod[i], s = t.scale, big = i == 2, l = limb[i], cx = ox + at[i] + l.lean * s, down = drop(i), hollow = i != mine
             let es: CGFloat = big ? 1.45 : 1                            // the big one's eyes: bigger, but not as much bigger as the rest of it
             let edge: CGFloat = hollow ? (big ? 0.66 : 0.55) : 0        // keeps the outline inside the same silhouette
             let wide = t.width / 2 - edge, top = t.top + down - edge
             let head = Twins.dome(cx, wide, top)
-            let (extra, lines) = big ? (NSBezierPath(), NSBezierPath()) : Twins.adorn(looks[i], cx, wide, top)
+            let (extra, lines, lit) = big ? (NSBezierPath(), NSBezierPath(), NSBezierPath()) : Twins.adorn(looks[i], cx, wide, top, fuss: l.fuss, glow: l.glow, droop: pose["sink\(i)"]!)
 
             // Eyes drift toward the braincell: the one with it glances up, the others look across at it, and up if it's higher.
             let ko = max(pose["ko\(i)"]!, l.daze), aside = watching * (1 - l.front)
@@ -2373,11 +2622,11 @@ final class Twins: NSView {
                 bend.rotate(byDegrees: l.tilt)
                 bend.scale(x: 1 + 0.08 * l.squash, y: 1 - 0.2 * l.squash)
                 bend.translate(x: -cx, y: 0)
-                for path in [head, face, crosses, extra, lines] { path.transform(using: bend) }
+                for path in [head, face, crosses, extra, lines, lit] { path.transform(using: bend) }
             }
             head.lineWidth = big ? 1.3 : 1.1
             crosses.lineWidth = 0.6 * es; crosses.lineCapStyle = .round
-            return Figure(head: head, face: face, crosses: crosses, extra: extra, lines: lines, ko: ko, fade: 1 - (1 - Twins.backInk) * back(i))
+            return Figure(head: head, face: face, crosses: crosses, extra: extra, lines: lines, lit: lit, ko: ko, fade: 1 - (1 - Twins.backInk) * back(i), glow: l.glow)
         }
         func render(_ i: Int, _ f: Figure) {
             let ink = ink.withAlphaComponent(ink.alphaComponent * f.fade)
@@ -2392,13 +2641,14 @@ final class Twins: NSView {
                 NSColor.black.withAlphaComponent(f.ko).setStroke(); f.crosses.stroke()
                 cg.setBlendMode(.normal)
             }
+            if f.glow > 0 { accent.withAlphaComponent(min(1, f.glow) * f.fade).setFill(); f.lit.fill() }     // a lit bobble, or a flower
         }
         func clear(_ paths: [NSBezierPath]) { cg.setBlendMode(.clear); paths.forEach { $0.fill() }; cg.setBlendMode(.normal) }
         func paws(_ i: Int, only: Int? = nil, skip: Int? = nil) {   // the ledge cuts the paws into flat-bottomed mitts (on tiptoe at the back, they're out of sight)
             let t = bod[i], s = t.scale, l = limb[i], lift = (pose["paws\(i)"]! - 1) * 4 * s, hidden = back(i)
             guard hidden < 1 else { return }
             ink.withAlphaComponent(ink.alphaComponent * (1 - hidden)).setFill()
-            let aim = gesture[i].flatMap { $0.aim >= 0 && $0.aim != i && here[$0.aim] ? $0.aim : nil }
+            let aim = gesture[i].flatMap { $0.aim >= 0 && $0.aim != i && shown[$0.aim] ? $0.aim : nil }
             let inner: Int      // the paw that can go and fetch the braincell, or reach over to another
             if i == 2 { inner = (aim.map { at[$0] < at[2] } ?? (cellSpot.midX < ox + at[2])) ? 0 : 1 }     // the big one: the side it's turned to
             else { inner = facing(i, aim) > 0 ? 1 : 0 }                                                       // a little one: toward whoever it's turned to
@@ -2413,6 +2663,9 @@ final class Twins: NSView {
                         x += (top.x - x) * l.pat.x; y += (top.y - y) * l.pat.y
                         clear([NSBezierPath(ovalIn: oval(x, y, 2.1 + 1.1 * (s - 1), 1.85 + (s - 1)))])
                     }
+                }
+                if i != 2, (n == 0 ? l.pawY.0 : l.pawY.1) > 6, abs(x - ox - at[i]) < t.width / 2 - 0.5 {        // up on top of its own head: a gap around it
+                    clear([NSBezierPath(ovalIn: oval(x, y, 2.1, 1.85))])
                 }
                 NSBezierPath(ovalIn: oval(x, y, 1.6 * s, 1.35 * s)).fill()
             }
@@ -2437,7 +2690,18 @@ final class Twins: NSView {
         if patting { paws(2, only: reaching) }      // the big one's paw, over a little head
 
         accent.setFill()
-        if cellUp >= 1, stage?.shown != false { NSBezierPath(ovalIn: cellSpot).fill() }
+        if cellUp >= 1, stage?.shown != false {
+            NSBezierPath(ovalIn: cellSpot).fill()
+            if season == .pumpkin, stage == nil {       // on Halloween, a jack-o'-lantern
+                let face = NSBezierPath(), c = NSPoint(x: cellSpot.midX, y: cellSpot.midY), r = cellSpot.width / 2
+                for side: CGFloat in [-1, 1] {
+                    face.move(to: NSPoint(x: c.x + side * 0.62 * r - 0.3 * r, y: c.y + 0.12 * r)); face.line(to: NSPoint(x: c.x + side * 0.62 * r + 0.3 * r, y: c.y + 0.12 * r))
+                    face.line(to: NSPoint(x: c.x + side * 0.62 * r, y: c.y + 0.52 * r)); face.close()
+                }
+                face.move(to: NSPoint(x: c.x - 0.55 * r, y: c.y - 0.3 * r)); face.line(to: NSPoint(x: c.x + 0.55 * r, y: c.y - 0.3 * r)); face.line(to: NSPoint(x: c.x, y: c.y - 0.62 * r)); face.close()
+                NSColor(white: 0, alpha: 0.6).setFill(); face.fill(); accent.setFill()
+            }
+        }
         if let stage {
             for half in stage.halves {
                 let dome = NSBezierPath()
@@ -2453,15 +2717,16 @@ final class Twins: NSView {
         let glint = CGFloat((now - twinkle) / 1.4)
         if glint < 1 {
             for (n, at) in ([(-3.8, 0.6), (3.6, 1.8), (0.4, 4.3)] as [(CGFloat, CGFloat)]).enumerated() {
-                star(cellSpot.midX + at.0, cellSpot.midY + at.1, 1.6 * pow(sin(.pi * max(0, min(1, (glint - 0.2 * CGFloat(n)) / 0.6))), 2))
+                star(cellSpot.midX + at.0, cellSpot.midY + at.1, 1.6 * pow(sin(.pi * max(0, min(1, (glint - 0.2 * CGFloat(n)) / 0.6))), 2) * min(1, cellUp))
             }
         }
-        if let shine = limb.map(\.shine).max(), shine > 0 { star(cellSpot.midX + 1.9, cellSpot.midY + 1.9, 1.7 * shine) }     // freshly polished
+        if let shine = limb.map(\.shine).max(), shine > 0 { star(cellSpot.midX + 1.9, cellSpot.midY + 1.9, 1.7 * shine * min(1, cellUp)) }     // freshly polished
 
         for w in wisps {        // they fade as they go, and with their twin if it ducks away; a caught one is gone at once
-            let p = CGFloat((now - w.start) / 2.4)
+            let p = CGFloat((now - w.start) / w.life), t = CGFloat(now - w.start)
             guard p > 0, p < 1, p < w.gone + 0.04 else { continue }
-            let fade = min(1, p * 4) * (1 - p) * max(0, min(1, pose["up\(w.who)"]!)) * min(1, (w.gone + 0.04 - p) / 0.04) * (1 - (1 - Twins.backInk) * back(w.who))
+            let envelope = w.kind == .spark ? min(1, p * 10) * min(1, (1 - p) * 2.5) : w.kind == .flash ? 1 : w.kind == .snow ? min(1, p * 6) * min(1, (1 - p) * 4) : min(1, p * 4) * (1 - p)
+            let fade = envelope * max(0, min(1, pose["up\(w.who)"]!)) * min(1, (w.gone + 0.04 - p) / 0.04) * (1 - (1 - Twins.backInk) * back(w.who))
             let shade = ink.withAlphaComponent(ink.alphaComponent * fade), path = NSBezierPath()
             switch w.kind {
             case .sweat:        // a bead of sweat runs down beside the head
@@ -2497,6 +2762,28 @@ final class Twins: NSView {
                 path.curve(to: NSPoint(x: x, y: y - 1.15 * z), controlPoint1: NSPoint(x: x + 1.25 * z, y: y - 0.15 * z), controlPoint2: NSPoint(x: x + 0.45 * z, y: y - 0.55 * z))
                 path.close()
                 accent.withAlphaComponent(fade).setFill(); path.fill()
+            case .spark:        // confetti, or a firework's spark: it flies out, slows, and falls (a bit of confetti tumbles as it goes)
+                let air = w.drag > 0 ? (1 - exp(-w.drag * t)) / w.drag : t        // (in the air, it soon slows)
+                let x = ox + w.x + w.vx * air + (w.drag > 0 ? 0.5 * sin(t * 6 + 3 * w.side) * min(1, t) : 0)
+                let y = min(w.y + (w.drag > 0 ? (w.vy + w.fall) * air - w.fall * t : w.vy * t - 0.5 * w.fall * t * t), ceiling - 1)
+                if w.lit {
+                    accent.withAlphaComponent(fade).setFill(); star(x, y, 1.15 * w.size)
+                } else {
+                    let bit = NSBezierPath(rect: NSRect(x: -0.6 * w.size, y: -0.35 * w.size, width: 1.2 * w.size, height: 0.7 * w.size))
+                    var put = AffineTransform(translationByX: x, byY: y)
+                    put.rotate(byDegrees: w.side * 420 * t); bit.transform(using: put)
+                    shade.setFill(); bit.fill()
+                }
+            case .flash:        // a camera's flash: a glint that pops, and is gone
+                accent.withAlphaComponent(fade).setFill(); star(ox + w.x, min(w.y, ceiling - 2.8), 2.6 * pow(sin(.pi * min(1, p * 1.6)), 2))
+            case .snow:         // a snowflake drifts down, rocking a little
+                let x = ox + w.x + 0.9 * sin(p * 5 + w.side), y = w.y + w.vy * t
+                for n in 0..<3 {
+                    let a = CGFloat(n) * .pi / 3 + 0.5 * p + w.side
+                    path.move(to: NSPoint(x: x - cos(a) * w.size, y: y - sin(a) * w.size)); path.line(to: NSPoint(x: x + cos(a) * w.size, y: y + sin(a) * w.size))
+                }
+                path.lineWidth = 0.42; path.lineCapStyle = .round
+                shade.setStroke(); path.stroke()
             }
         }
     }
@@ -2538,7 +2825,8 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
     private var napTimer: Timer?
     private var fiveTimer: Timer?
     private var inkWatch: NSKeyValueObservation?
-    private var ticked: [String: Int] = [:]         // to-do items each of us had finished, last I looked
+    private var ticked: [String: Int] = [:], shipped: [String: Int] = [:]      // to-do items each of us had finished, and pushes, last I looked
+    private var photoDay = Date.distantPast         // when the whole group last had a photo
     private var together: TimeInterval = 0, bothSince: Date?, day = Date()   // how long I and a friend have both been working today
 
     init(extras: [NSMenuItem], big: Bool = false) {
@@ -2560,7 +2848,7 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
         twins.onSquabble = { [weak self] in self?.onSquabble?() }
         twins.onFree = { [weak self] in self?.refresh() }
         inkWatch = item.button?.observe(\.effectiveAppearance) { [twins] _, _ in
-            MainActor.assumeIsolated { twins.needsDisplay = true }
+            MainActor.assumeIsolated { twins.redraw() }
         }
         // A display plugged in or out, or the menu bar's window moved or resized: sit down again.
         for name in [NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {
@@ -2604,7 +2892,7 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
     private func check(from was: CGFloat) {
         squeezed?.invalidate()
         squeezed = after(1.2) { [weak self] in
-            guard let self, self.item.isVisible, self.room > was, let window = self.item.button?.window, !window.occlusionState.contains(.visible) else { return }
+            guard let self, self.item.isVisible, self.room > was, !MenuBarItem.away, let window = self.item.button?.window, !window.occlusionState.contains(.visible) else { return }
             let others = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains {
                 $0[kCGWindowLayer as String] as? Int == 25 && ($0[kCGWindowOwnerPID as String] as? Int).map { $0 != getpid() } ?? false
             }
@@ -2614,17 +2902,32 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
         }
     }
 
-    /// Room enough, maybe, again.
+    /// Room enough, maybe, again. Or, back from a locked screen, a look at whether there's room for as many as are out.
     func roomier() {
-        guard fits < Twins.frame else { return }
+        guard fits < Twins.frame else {
+            if room > Twins.pair, item.isVisible { check(from: Twins.pair) }
+            return
+        }
         fits = Twins.frame; log("slot: trying wider again")
         refresh()
     }
+
+    /// The screen is locked, or the displays are asleep: nothing in the menu bar can be seen.
+    static var away: Bool {
+        asleep || (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+    }
+    static var asleep = false
 
     func menuWillOpen(_ menu: NSMenu) {
         let minutes = Int((together + (bothSince.map { Date().timeIntervalSince($0) } ?? 0)) / 60)
         let time = minutes < 1 ? "under a minute" : (minutes < 60 ? "" : "\(minutes / 60)h ") + "\(minutes % 60)m"
         tally.title = "Together: \(time) today"
+    }
+
+    /// This Mac is going to sleep: time asleep isn't time together.
+    func pause() {
+        if let since = bothSince { together += Date().timeIntervalSince(since); bothSince = nil }
+        fiveTimer?.invalidate(); fiveTimer = nil
     }
 
     /// stopped: when I went quiet (nil while I work).
@@ -2682,9 +2985,9 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
         for n in 0..<Twins.seats { if let m = mind(n) { if m.busy { twins.setDoing(n, m.doing) }; twins.setMood(n, m.mood) } }
         for n in 0..<Twins.seats {
             guard let id = seats[n], let m = mind(n) else { continue }
-            let done = m.busy ? m.ticked : 0
-            if out[n], done > (ticked[id] ?? 0) { twins.tick(n) }
-            ticked[id] = done
+            let done = m.busy ? m.ticked : 0, pushes = m.busy ? m.pushed : 0
+            if out[n], pushes > (shipped[id] ?? 0) { twins.ship(n) } else if out[n], done > (ticked[id] ?? 0) { twins.tick(n) }
+            ticked[id] = done; shipped[id] = pushes
         }
         if want[mine] {
             if !out[mine] { item.isVisible = true; seat() }
@@ -2700,6 +3003,10 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
             }
         }
         for n in 0..<Twins.seats { if let m = mind(n) { twins.setAwake(n, m.busy) } }
+        // All of us (four or more) out and at work at once, the first time today: a group photo.
+        if want[mine], me.busy, friends.count >= 3, friends.allSatisfy({ seats.contains($0.key) && $0.value.mind.busy }), !Calendar.current.isDate(photoDay, inSameDayAs: now) {
+            photoDay = now; twins.photo()
+        }
     }
 
     /// The menu's lines: mine, and then my friends', each by name, beside a picture of their twin, so it's
@@ -2772,8 +3079,8 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
 @MainActor func demo() {
     let big = CommandLine.arguments.contains("--big")
     let item = MenuBarItem(extras: [], big: big)
-    func m(_ doing: Doing, _ label: String? = nil, ticked: Int = 0, mood: Mood = .fine) -> Mind {
-        Mind(busy: true, doing: doing, label: label, ticked: ticked, mood: mood)
+    func m(_ doing: Doing, _ label: String? = nil, ticked: Int = 0, pushed: Int = 0, mood: Mood = .fine) -> Mind {
+        Mind(busy: true, doing: doing, label: label, ticked: ticked, pushed: pushed, mood: mood)
     }
     let cast: [(id: String, name: String, look: Look, big: Bool)] = [
         ("sam", "Sam", .cat, false), ("ollie", "Ollie", .bow, !big), ("alex", "Alex", .bear, false), ("jo", "Jo", .antenna, false), ("kai", "Kai", .sprout, false),
@@ -2788,9 +3095,9 @@ struct Friend { var mind = Mind(); var stopped: Date?; var big = false; var name
         (25, m(.plan, "polishing the menu", ticked: 1), [m(.team, "reviewing with agents"), m(.read, "reading the spec"), m(.read, "reading the spec"), m(.web, "reading the docs"), o]),
         (30, m(.tidy, ticked: 1), [m(.write, "patching the login", ticked: 1), m(.think, "weighing it up"), m(.write, "drawing the chart"), m(.web, "reading the docs"), m(.think)]),
         (36, m(.wait, ticked: 1), [m(.write, "patching the login", ticked: 1), m(.run, "migrating data"), m(.write, "drawing the chart", ticked: 1), m(.plan, "sorting the backlog"), m(.read, "reading the notes")]),
-        (42, m(.think, ticked: 1), [m(.web, "reading the docs", ticked: 1, mood: .fresh), m(.run, "migrating data", ticked: 1), m(.write, "drawing the chart", ticked: 1),
+        (42, m(.think, ticked: 1, pushed: 1), [m(.web, "reading the docs", ticked: 1, mood: .fresh), m(.run, "migrating data", ticked: 1), m(.write, "drawing the chart", ticked: 1),
                                     m(.plan, "sorting the backlog"), m(.read, "reading the notes")]),
-        (48, m(.think, ticked: 1), [m(.think, ticked: 1, mood: .weary), m(.think, "weighing it up", ticked: 1), o, m(.plan, "sorting the backlog", ticked: 1), m(.write, "writing tests")]),
+        (48, m(.think, ticked: 1, pushed: 1), [m(.think, ticked: 1, mood: .weary), m(.think, "weighing it up", ticked: 1), o, m(.plan, "sorting the backlog", ticked: 1), m(.write, "writing tests")]),
         (54, o, [m(.think, ticked: 1, mood: .weary), m(.think, ticked: 1), o, o, m(.write, "writing tests")]),
         (59, Mind(mood: .spent), [m(.think, ticked: 1, mood: .weary), o, o, o, m(.run, "running the build")]),
         (64, m(.think), [Mind(mood: .weary), o, o, o, o]),            // from here they're away, and my twin stays out on its own
@@ -2873,6 +3180,7 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
         if let name { line["name"] = name }         // my first name, so my friends know which twin is mine
         if let look { line["look"] = look.look.rawValue; line["took"] = Int(look.took) }
         if mind.busy { line["doing"] = mind.doing.rawValue; line["ticked"] = mind.ticked }
+        if mind.busy, mind.pushed > 0 { line["pushed"] = mind.pushed }
         if mind.busy, let label = mind.label { line["label"] = label }
         if mind.mood != .fine { line["mood"] = mind.mood.rawValue }
         if squabble { line["squabble"] = true }     // my twins have just fallen out: yours should too
@@ -2883,7 +3191,7 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
         r.httpMethod = "POST"
         r.httpBody = Data(sealed.base64EncodedString().utf8)
         r.timeoutInterval = 20
-        let what = "busy=\(mind.busy) \(mind.doing.rawValue) \(mind.label ?? "-") ticked=\(mind.ticked) \(mind.mood.rawValue)"
+        let what = "busy=\(mind.busy) \(mind.doing.rawValue) \(mind.label ?? "-") ticked=\(mind.ticked) pushed=\(mind.pushed) \(mind.mood.rawValue)"
         posting?.cancel()       // only the newest state matters
         posting = web.dataTask(with: r) { _, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -2947,7 +3255,7 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
         // A friend's words are shown as plain text, but keep them short and printable all the same.
         let label = (inner["label"] as? String).map { String(String.UnicodeScalarView($0.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(40))) }
         let mind = Mind(busy: busy, doing: Doing(rawValue: inner["doing"] as? String ?? "") ?? .think,
-                        label: label?.isEmpty == false ? label : nil, ticked: inner["ticked"] as? Int ?? 0,
+                        label: label?.isEmpty == false ? label : nil, ticked: inner["ticked"] as? Int ?? 0, pushed: inner["pushed"] as? Int ?? 0,
                         mood: Mood(rawValue: inner["mood"] as? String ?? "") ?? .fine)
         let sent = time.map { Date(timeIntervalSince1970: $0 + skew) } ?? Date()
         onFriend(Heard(id: id, mind: mind, sent: min(sent, Date()), squabble: inner["squabble"] as? Bool == true, big: inner["big"] as? Bool == true,
@@ -3033,7 +3341,7 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
             if self.met[id] == nil { self.met[id] = heard.sent }
             self.friends[id] = (mind.busy ? heard.sent.addingTimeInterval(friendLease) : .distantPast, heard.sent, heard)
             if self.crowd() { self.crowdedAt = Date(); log("crowded: \(self.friends.count + 1) Macs") }
-            log("friend \(id): busy=\(mind.busy) \(mind.doing.rawValue) \(mind.label ?? "-") ticked=\(mind.ticked) \(mind.mood.rawValue)\(heard.big ? " big" : "") \(heard.look?.rawValue ?? "-")")
+            log("friend \(id): busy=\(mind.busy) \(mind.doing.rawValue) \(mind.label ?? "-") ticked=\(mind.ticked) pushed=\(mind.pushed) \(mind.mood.rawValue)\(heard.big ? " big" : "") \(heard.look?.rawValue ?? "-")")
             if !self.item.paired { self.item.paired = true; FileManager.default.createFile(atPath: self.pairedFlag.path, contents: nil) }
             if heard.squabble, Date().timeIntervalSince(heard.sent) < 30 { self.item.squabbleToo() }       // (not one replayed from earlier)
             // A friend with my look, who took it first (we hadn't heard of each other then): I take another.
@@ -3059,6 +3367,9 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        center.addObserver(self, selector: #selector(screensSlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(screensBack), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(screensBack), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         screensChanged()
         evaluate()
@@ -3123,7 +3434,10 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
     private func evaluate() {
         let now = Date()
         var next: Date?
-        func consider(_ d: Date) { if next == nil || d < next! { next = d } }
+        func consider(_ d: Date) { if d > now, next == nil || d < next! { next = d } }     // (one already past is dealt with now, or waits on another)
+        // A clock set back: what I'd last sent, and my allowance, can't be in the future.
+        if lastSent > now { lastSent = now }
+        if fullAt > now.addingTimeInterval(allowance.full * every) { fullAt = now.addingTimeInterval(allowance.full * every); save() }
 
         // Me: the session that did something most recently, if any is mid-turn.
         var me = Mind()
@@ -3167,7 +3481,8 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
         let retry = retryAt.map { now >= $0 } ?? false
         let must = flipped || overdue || retry
         let detail = !must && say && news != told && !pace.isInfinite
-        let ready = detail ? max(lastSent.addingTimeInterval(max(detailEvery, pace)), whenLeft(allowance.spare + 1)) : whenLeft(1)
+        let soon = news.pushed > told.pushed        // a push: my friends' twins should cheer while it's news
+        let ready = detail ? max(lastSent.addingTimeInterval(max(soon ? 20 : detailEvery, pace)), whenLeft(allowance.spare + 1)) : whenLeft(1)
         if let quiet = quietUntil, now < quiet {
             consider(quiet)
         } else if must || detail {
@@ -3285,7 +3600,10 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
     }
 
     @objc private func willSleep() {
-        if told.busy { told = Mind(); lastSent = Date(); spend(lastSent); relay?.send(told, look: look) }
+        let now = Date()
+        if let since = workingSince { worked += now.timeIntervalSince(since); workingSince = nil }     // asleep isn't at work
+        item.pause()
+        if told.busy { told = Mind(); lastSent = now; spend(now); relay?.send(told, look: look) { [weak self] status in self?.delivered(status) } }
     }
 
     /// Displays plugged in or out: with more than one, the twins sit level with the icons on all of
@@ -3297,9 +3615,16 @@ struct Heard { let id: String, mind: Mind, sent: Date, squabble: Bool, big: Bool
     }
 
     @objc private func didWake() {
+        MenuBarItem.asleep = false
         relay?.listen()
         item.roomier()
         settle()
+    }
+
+    @objc private func screensSlept() { MenuBarItem.asleep = true }
+    @objc private func screensBack() {
+        MenuBarItem.asleep = false
+        after(2.5) { [weak self] in self?.item.roomier() }      // (once the menu bar is back)
     }
 
     private func flip(_ entry: NSMenuItem, _ flag: URL) -> Bool {

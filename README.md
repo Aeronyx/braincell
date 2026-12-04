@@ -38,16 +38,16 @@ your creature always stays out, even when alone.
 
 ## Is it safe?
 
-This is ~3,400 lines, nearly all Swift, that you can easily read (or ask your Claude to read) in one sitting, 
+This is ~3,700 lines, nearly all Swift, that you can easily read (or ask your Claude to read) in one sitting, 
 compiled locally. No account, analytics, or admin rights; just two creatures who crave company.
 
 - **All your prompts, code, and commands never leave your Mac.**
 - **Your friends get one encrypted line:** your first name, busy or not, the kind of work, a mood, finished
-  to-dos, and a few words from Claude's to-do list or command description (untick "Share what
+  to-dos and git pushes, and a few words from Claude's to-do list or command description (untick "Share what
   I'm working on" to leave the words out). [ntfy.sh](https://ntfy.sh) relays it and can't read
   it. For your own ntfy server, put `BRAINCELL_SERVER=https://…` right before `"$d/install.sh"`.
 - **It checks GitHub once a day** for a newer version number. Nothing installs unless you click.
-- **Costs zero tokens, under 20 MB of memory**, and 0% CPU while hidden (under 1% while
+- **Costs zero tokens, under 20 MB of memory**, and 0% CPU while hidden (1–2% while
   they're out).
 
 ## Uninstall

@@ -5,7 +5,8 @@
 # code on the others: "big" at the end makes one of them the big one, in the back middle. Running
 # it again upgrades in place and keeps the code, the role and the name; "new" starts afresh. Your
 # friends see your first name (from this Mac's account): BRAINCELL_NAME=... before it says another,
-# and BRAINCELL_NAME= with nothing after it, none.
+# and BRAINCELL_NAME= with nothing after it, none. Each twin picks a look of its own; BRAINCELL_LOOK=...
+# (devil, tooth, sprout, unicorn, grump or plain) before it picks one for good.
 set -eu
 cd "$(dirname "$0")"
 
@@ -58,6 +59,8 @@ if [ "${BRAINCELL_NAME+set}" = set ]; then name=$BRAINCELL_NAME                 
 elif [ -f "$home/config.json" ] && grep -q '"name"' "$home/config.json"; then name=$(saved name)    # the one you had
 else name=$(id -F 2>/dev/null | awk '{print $1}'); fi                            # your first name
 name=$(python3 -c 'import sys, unicodedata as u; print("".join(c for c in sys.argv[1] if u.category(c)[0] != "C" and c not in "\"\\")[:16].strip())' "$name")
+look=$(printf '%s' "${BRAINCELL_LOOK:-}" | tr 'A-Z' 'a-z')
+case "$look" in ""|devil|tooth|sprout|unicorn|grump|plain) ;; *) echo "BRAINCELL_LOOK can be devil, tooth, sprout, unicorn, grump or plain." >&2; exit 1 ;; esac
 server="${BRAINCELL_SERVER:-$(saved server)}"
 [ -n "$server" ] || server="https://ntfy.sh"
 case "$server" in
@@ -94,6 +97,7 @@ cat > "$plist" <<EOF
 </plist>
 EOF
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+[ -z "$look" ] || printf '%s 0' "$look" > "$home/look"         # a look of your own choosing: it stays, whoever else wants it
 launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || { sleep 2; launchctl bootstrap "gui/$(id -u)" "$plist"; }
 
 curl -fsS -m 5 -o /dev/null "$server/v1/health" 2>/dev/null ||

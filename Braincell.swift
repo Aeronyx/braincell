@@ -297,7 +297,7 @@ final class Twins: NSView {
         init(_ a: Int, _ b: Int? = nil) { self.a = a; self.b = b }
         func has(_ who: Int) -> Bool { b == nil && a == who }
     }
-    private enum Path { case arc, skip, roll, handed }
+    private enum Path { case arc, skip, roll, handed, loop }
     private struct Hop { var from, to: Spot, start: CFTimeInterval, length: Double, height: CGFloat, wobble: CGFloat = 0, header = false, path = Path.arc, landing: Move?, origin: NSPoint? = nil }
     private var cell = Spot(0)
     private var hop: Hop?
@@ -330,7 +330,7 @@ final class Twins: NSView {
         case scheme, cackle, fork, curse            // a devil's: plotting, a wicked laugh, a pitchfork, a curse
         case goofy, yuk, pratfall                   // a bumpkin's: a goofy face, a laugh at its own joke, a slip off the ledge
         case shrug, daydream, flutter               // a sprout's: whatever, its head in the clouds, a butterfly
-        case prance, magic, temper, rainbow, dispel // a unicorn's: a prance, sparkles, a tantrum, a rainbow, a curse lifted
+        case prance, magic, temper, levitate, dispel    // a unicorn's: a prance, a little magic, a tantrum, the braincell sent over by magic, a curse lifted
         case harrumph, roll, glare, cursed          // a grump's: a huff, an eye-roll, a glare; and anyone's, with a raincloud over it
         case chat, reply                            // a word between two of them
         case ship, blown, marvel                    // a push; the big one's sneeze; fireworks
@@ -358,7 +358,7 @@ final class Twins: NSView {
     // Little things that drift away from a twin: a sleeper's z, a bead of sweat, a whistled note, a heart. drift: how far
     // it goes sideways. gone: how far through its life it's snuffed out (caught, by whoever's paw `by` is).
     private struct Wisp {
-        enum Kind { case z, sweat, note, heart, spark, flash, snow, cloud, drift, puff, butterfly, rainbow, orbit }
+        enum Kind { case z, sweat, note, heart, spark, flash, snow, cloud, drift, puff, butterfly, orbit }
         let who: Int, kind: Kind, x, y, side, size: CGFloat, start: CFTimeInterval
         var drift: CGFloat = 1.4, gone: CGFloat = 1, by = -1
         var vx: CGFloat = 0, vy: CGFloat = 0, fall: CGFloat = 0, drag: CGFloat = 0, life = 2.4, lit = false    // a spark: how it flies, and falls (with drag, as fast as it falls at most); how long any lasts; braincell-coloured
@@ -892,8 +892,9 @@ final class Twins: NSView {
 
     // MARK: Who they are
 
-    /// Once in a long while, something only its own look does: a devil jabs the one beside it with a pitchfork, or puts
-    /// a curse on someone; a bumpkin slips right off the ledge; a butterfly settles on a sprout; a unicorn draws a rainbow;
+    /// Once in a long while, something only its own look does: a devil jabs the one beside it with a pitchfork (and
+    /// flicks over its braincell, if it has it), or puts a curse on someone; a bumpkin slips right off the ledge; a
+    /// butterfly settles on a sprout; a unicorn sends the braincell over to the one beside her by magic, loop the loop;
     /// and a grump gets a raincloud all its own. Whoever's about has something to say about it.
     private func signature(_ who: Int) -> Bool {
         let o = nearest(who, sameRow: true).flatMap { free($0) && abs(place($0) - place(who)) < 12 ? $0 : nil }
@@ -907,24 +908,33 @@ final class Twins: NSView {
             pratfall(who)
         case .sprout: flutter(who)
         case .unicorn:
-            guard let o else { return false }
-            rainbow(who, o)
+            guard let o, hop == nil, scene == nil, cellUp > 0.99, !cell.has(o) else { return false }
+            start(.levitate, on: who, for: 4.2, aim: o)
         case .grump: rain(on: who, from: nil)
         case .plain: return false
         }
         return true
     }
+    private var cellUp: CGFloat { pose["cellUp"]! }
 
     /// The one it jabs jumps; a grump only turns and glares, a unicorn loses her temper, and a sprout can't be bothered.
+    /// If it had the braincell, the pitchfork flicks it over to the devil, and it huffs.
     private func fork(_ who: Int, _ o: Int) {
         start(.fork, on: who, for: 3.6, aim: o)
+        let steal = cell.has(o) && hop == nil && scene == nil
         let (move, delay, length): (Move, Double, Double) = switch looks[o] {
         case .grump: (.glare, 1.6, 2.6)
         case .unicorn: (.temper, 1.6, 3.0)
         case .sprout: (.shrug, 1.7, 2.6)
-        default: (.poked, 0.65, 1.9)        // (it jumps at the first jab)
+        default: steal ? (.huff, 1.75, 2.8) : (.poked, 0.65, 1.9)        // (it jumps at the first jab)
         }
-        after(delay) { [weak self] in if let self, self.free(o) { self.start(move, on: o, for: length, aim: who) } }
+        after(delay) { [weak self] in if let self, self.free(o), self.gesture[who]?.move == .fork { self.start(move, on: o, for: length, aim: who) } }
+        guard steal else { return }
+        after(0.42 * 3.6) { [weak self] in        // the first jab: off it flips
+            guard let self, self.gesture[who]?.move == .fork, self.hop == nil, self.cell.has(o) else { return }
+            self.hop = Hop(from: self.cell, to: Spot(who), start: self.now, length: 0.8, height: 2.6, landing: nil)
+            self.holder = who; self.run()
+        }
     }
 
     private func curse(_ who: Int, _ target: Int) {
@@ -932,12 +942,12 @@ final class Twins: NSView {
         after(1.1) { [weak self] in if let self, self.gesture[who]?.move == .curse { self.rain(on: target, from: who) } }
     }
 
-    /// A raincloud over a twin: a devil's curse, or a grump's own. Under it, it's glum till it passes (a unicorn loses her
-    /// temper instead), unless a unicorn with a moment sends it packing in a burst of sparkles. A devil enjoys a grump's.
+    /// A little raincloud over a twin: a devil's curse, or a grump's own. Under it, it's glum till it passes (a unicorn
+    /// loses her temper instead), unless a unicorn with a moment points her horn at it, and it's gone. A devil enjoys a grump's.
     private func rain(on who: Int, from devil: Int?) {
         guard here[who], awake[who] else { return }
         let length = 4.6
-        wisps.append(Wisp(who: who, kind: .cloud, x: 0, y: 0, side: 1, size: who == 2 ? 1.3 : 1, start: now, life: length))
+        wisps.append(Wisp(who: who, kind: .cloud, x: 0, y: 0, side: 1, size: who == 2 ? 1.25 : 1, start: now, life: length))
         if who != 2, looks[who] == .unicorn { interrupt(who, with: .temper, for: 3.0, aim: devil ?? -1) }
         else { interrupt(who, with: .cursed, for: length / slow(who), aim: devil ?? -1) }
         let unicorn = (0..<Twins.seats).first { $0 != who && $0 != 2 && looks[$0] == .unicorn && here[$0] && free($0) && abs(place($0) - place(who)) < 16 }
@@ -951,15 +961,9 @@ final class Twins: NSView {
             after(1.2) { [weak self] in if let self, self.free(devil) { self.start(.cackle, on: devil, for: 2.8, aim: who) } }
         }
     }
-    private func lift(_ who: Int) {     // the raincloud's gone, in a burst of sparkles, and the one under it cheers up
+    private func lift(_ who: Int) {     // the raincloud puffs up and is gone, and the one under it cheers up
         guard let n = wisps.lastIndex(where: { $0.who == who && $0.kind == .cloud && now - $0.start < $0.life }) else { return }
         wisps[n].gone = CGFloat((now - wisps[n].start) / wisps[n].life)
-        let t = body(who), y = t.top + (who == 2 ? 4.6 : 4.0)
-        for k in 0..<9 {
-            let angle = CGFloat(k) / 9 * 2 * .pi + .random(in: -0.2...0.2), speed = CGFloat.random(in: 7...10)
-            wisps.append(Wisp(who: who, kind: .spark, x: t.x, y: y, side: 1, size: .random(in: 0.6...0.85), start: now,
-                              vx: cos(angle) * speed, vy: sin(angle) * speed, fall: 0.6, drag: 3.2, life: 1.1, lit: true))
-        }
         if here[who], awake[who] { interrupt(who, with: .glad, for: 1.4) }
         run()
     }
@@ -981,39 +985,35 @@ final class Twins: NSView {
         }
     }
 
-    private func rainbow(_ who: Int, _ o: Int) {
-        start(.rainbow, on: who, for: 4.4, aim: o)
-        after(1.1) { [weak self] in if let self, self.free(o) { self.start(.marvel, on: o, for: 2.8, aim: who) } }
+    /// By a unicorn's magic, the braincell rises from wherever it is, turns a loop the loop, and floats down to the one
+    /// beside her, who catches it.
+    private func levitate(_ who: Int, to o: Int) {
+        guard hop == nil, scene == nil, here[o], !cell.has(o), let g = gesture[who] else { return }
+        if pose["perch"]! > 0 { move("perch", to: 0, over: 0.5) }
+        hop = Hop(from: cell, to: Spot(o), start: g.start + 0.26 * g.length, length: 2.1, height: 3.2, path: .loop, landing: .catchIt)
+        holder = o
+        twinkle = g.start + 0.26 * g.length + 0.7
     }
 
-    /// What goes with a unicorn's magic (sparkles off the tip of her horn), a huff (steam), a daydream (a cloud), and a fall (stars).
+    /// What goes with a huff (steam), a daydream (a cloud), and a fall (stars).
     private func dizzy(_ who: Int) {
         guard let g = gesture[who] else { return }
         for n in 0..<3 {
             wisps.append(Wisp(who: who, kind: .orbit, x: 0, y: 0, side: CGFloat(n) * 2 * .pi / 3, size: 0.85, start: g.start + 0.54 * g.length, life: 0.28 * g.length))
         }
     }
-    private func sparkles(_ who: Int) {
-        guard let g = gesture[who] else { return }
-        let t = body(who)
-        for n in 0..<7 {
-            wisps.append(Wisp(who: who, kind: .spark, x: t.x + 0.6, y: t.top + 3.6, side: 1, size: .random(in: 0.55...0.8), start: g.start + (0.2 + 0.06 * Double(n)) * g.length,
-                              vx: .random(in: -3.5...3.5), vy: .random(in: 3...6), fall: 0.8, drag: 1.6, life: 1.6, lit: true))
-        }
-    }
     private func steam(_ who: Int, at fraction: Double) {
         guard let g = gesture[who] else { return }
         let t = body(who)
         for (n, side) in [CGFloat(-1), 1, -1, 1].enumerated() {
-            wisps.append(Wisp(who: who, kind: .puff, x: t.x + side * (t.width / 2 - 0.3), y: t.top - 1.6 * t.scale, side: side, size: t.scale,
-                              start: g.start + fraction * g.length + (n >= 2 ? 0.16 : 0), life: 1.0))
+            wisps.append(Wisp(who: who, kind: .puff, x: t.x + side * (t.width / 2 - 0.2), y: t.top - 1.4 * t.scale, side: side, size: t.scale,
+                              start: g.start + fraction * g.length + (n >= 2 ? 0.18 : 0), life: 0.9))
         }
     }
     private func drift(_ who: Int) {
         guard let g = gesture[who] else { return }
-        let t = body(who)
-        let way = sweep[who]
-        wisps.append(Wisp(who: who, kind: .drift, x: t.x - 9 * way, y: t.top + 4.4, side: way, size: 0.75, start: g.start, vx: 18 * way / CGFloat(g.length), life: g.length))
+        let t = body(who), way = sweep[who]
+        wisps.append(Wisp(who: who, kind: .drift, x: t.x - 9 * way, y: t.top + 4.4, side: way, size: 0.7, start: g.start, vx: 18 * way / CGFloat(g.length), life: g.length))
     }
 
     /// Whoever's beside a twin up to its habits sometimes has something to say about it: a grump rolls its eyes at a
@@ -1477,7 +1477,7 @@ final class Twins: NSView {
     private func droop(_ who: Int) -> CGFloat {
         if mood[who] == .weary { return 0.4 }
         if doing[who] == .wait && now - since[who] > long(60) { return 0.45 }
-        return who != 2 && looks[who] == .sprout ? 0.32 : 0         // a sprout is always half asleep
+        return 0
     }
 
     private func relax(_ who: Int) {
@@ -1526,15 +1526,13 @@ final class Twins: NSView {
         switch move {                                       // (what goes with it goes when it does)
         case .ship: confetti(who)
         case .sneeze where who == 2: blowOver()
-        case .magic: sparkles(who)
+        case .magic: twinkle = gesture[who]!.start + 0.45 * gesture[who]!.length         // the braincell glints, under her spell
         case .harrumph: steam(who, at: 0.28)
         case .temper: steam(who, at: 0.56)
         case .daydream: sweep[who] = Bool.random() ? 1 : -1; drift(who)
         case .pratfall: dizzy(who)
         case .flutter: sweep[who] = Bool.random() ? 1 : -1; wisps.append(Wisp(who: who, kind: .butterfly, x: 0, y: 0, side: sweep[who], size: 1, start: gesture[who]!.start, life: gesture[who]!.length))
-        case .rainbow where aim >= 0:
-            var bow = Wisp(who: who, kind: .rainbow, x: 0, y: 0, side: 1, size: 1, start: gesture[who]!.start + 0.14 * gesture[who]!.length, life: 0.8 * gesture[who]!.length)
-            bow.by = aim; wisps.append(bow)
+        case .levitate where aim >= 0: levitate(who, to: aim)
         default: break
         }
         run()
@@ -1727,14 +1725,14 @@ final class Twins: NSView {
                  .hiccup, .slowBlink, .peer, .doze, .whistle, .polish, .balance, .stroke, .prod, .catchZ, .aww, .ears, .prop,
                  .giggle, .eureka, .sigh, .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .bob, .huddle,
                  .cheese, .bunny, .ship, .blown, .marvel, .scheme, .cackle, .fork, .curse, .goofy, .yuk, .pratfall, .shrug, .daydream, .flutter,
-                 .prance, .magic, .temper, .rainbow, .dispel, .harrumph, .roll, .glare, .cursed, .chat, .reply: acted[who] = now
+                 .prance, .magic, .temper, .levitate, .dispel, .harrumph, .roll, .glare, .cursed, .chat, .reply: acted[who] = now
             default: break
             }
             gesture[who] = nil; ended = true; finished[who] = now
             if let next = queued[who] { queued[who] = nil; start(next.move, on: who, for: next.length, aim: next.aim) }
         }
         if ended { settleUp(); placeCell() }
-        wisps.removeAll { now - $0.start >= $0.life || CGFloat((now - $0.start) / $0.life) > $0.gone + 0.04 || $0.kind == .rainbow && !($0.by >= 0 && $0.by < Twins.seats && here[$0.by]) }
+        wisps.removeAll { now - $0.start >= $0.life || CGFloat((now - $0.start) / $0.life) > $0.gone + ($0.kind == .cloud ? 0.1 : 0.04) }
         let still = tweens.isEmpty && hop == nil && !gesture.contains(where: { $0 != nil }) && !musing.contains(where: { $0 != nil }) && now - twinkle > 1.4
         // The big one's gestures, and anyone's blinks and musings, are so small that 30 frames a second will do (in a crowd, 20);
         // a z drifts so slowly that 20 will. The clock ticks only as fast as that, and stops once nothing moves.
@@ -1801,7 +1799,6 @@ final class Twins: NSView {
     private func limbs(_ who: Int, at now: CFTimeInterval) -> Limbs {
         var l = acting(who, at: now)
         if awake[who], who == 2 || looks[who] == .grump { l.frown = max(l.frown, 0.35) }      // a grump always looks a little cross, whatever it's doing
-        if who != 2, awake[who], looks[who] == .tooth { l.derp = max(l.derp, 0.16) }           // and a bumpkin's eyes never quite match
         guard let m = mused(who, at: now) else { return l }
         l.gazeX += m.gazeX; l.gazeY += m.gazeY; l.head += m.head; l.tilt += m.tilt; l.lean += m.lean; l.squash += m.squash
         l.pawY = (l.pawY.0 + m.pawY.0, l.pawY.1 + m.pawY.1)
@@ -2235,15 +2232,14 @@ final class Twins: NSView {
             l.fork = up + tipped * (1 + 0.8 * jab); l.pawY = inner(1.0 * up); l.pawX = inner(0.5 * toward * tipped)
             l.frown = 0.55 * up; l.squint = 0.35 * up; l.gazeX = 0.85 * toward * up; l.lean = 0.35 * toward * tipped + 0.25 * toward * jab
             l.smile = k((0.6, 0), (0.7, 1), (0.9, 1), (1, 0)); l.talk = 0.45 * shakes(0.64, 0.2, 3)
-        case .curse:            // stares the other down, horns and eyes aglow, and puts a curse on it: a raincloud of its own. A wicked chuckle
-            let stare = k((0.04, 0), (0.16, 1), (0.8, 1), (0.95, 0)), cast = k((0.2, 0), (0.28, 1), (0.46, 1), (0.54, 0))
-            l.glow = k((0.14, 0), (0.24, 1), (0.6, 1), (0.72, 0)); l.frown = 0.85 * stare; l.squint = 0.3 * stare
-            l.gazeX = 0.9 * toward * stare; l.gazeY = (0.5 * upward - 0.05) * stare; l.head = 0.3 * cast
-            l.pawY = inner(3.0 * cast); l.pawX = inner((0.5 * toward + 0.3 * sin(p * 20 * .pi)) * cast)
+        case .curse:            // stares the other down, and leans in, eyes narrowing, as it puts a curse on it: a raincloud of its own. A wicked chuckle
+            let stare = k((0.04, 0), (0.16, 1), (0.8, 1), (0.95, 0)), cast = k((0.2, 0), (0.3, 1), (0.46, 1), (0.56, 0))
+            l.frown = 0.85 * stare; l.squint = 0.3 * stare + 0.4 * cast; l.lean = 0.45 * toward * cast; l.tilt = -3 * toward * cast
+            l.gazeX = 0.9 * toward * stare; l.gazeY = (0.5 * upward - 0.05) * stare; l.head = 0.2 * cast
             l.smile = k((0.6, 0), (0.7, 1), (0.9, 1), (1, 0)); l.talk = 0.45 * shakes(0.62, 0.22, 3)
-        case .goofy:            // pulls a goofy face at you: eyes every which way, a wobble of the head, and a big dopey grin, tooth and all
-            let on = k((0.04, 0), (0.16, 1), (0.8, 1), (0.94, 0))
-            l.front = on; l.derp = 1.0 * on; l.tilt = 6 * sin(p * 4 * .pi) * on; l.head = 0.25 * on; l.smile = 0.5 * on; l.talk = 0.45 * k((0.2, 0), (0.3, 1), (0.74, 1), (0.84, 0))
+        case .goofy:            // a slow, dopey grin: its head lolls over, the grin spreads till its eyes shut with it, and back it comes
+            let on = k((0.04, 0), (0.24, 1), (0.76, 1), (0.95, 0))
+            l.tilt = 7 * toward * on + 1.5 * sin(p * 3 * .pi) * on; l.lean = 0.3 * toward * on; l.smile = on; l.squint = 0.5 * on; l.head = 0.15 * on; l.front = on
         case .yuk:              // laughs at its own joke, hyuk hyuk: head bobbing, eyes shut tight, mouth open, tooth and all
             let fit = k((0.04, 0), (0.14, 1), (0.76, 1), (0.9, 0)), hyuk = shakes(0.12, 0.64, 4)
             l.squint = 0.9 * fit; l.smile = fit; l.head = 0.25 * fit + 0.45 * hyuk; l.talk = (0.3 + 0.7 * hyuk) * fit; l.tilt = 3 * toward * fit; l.front = fit
@@ -2270,22 +2266,23 @@ final class Twins: NSView {
             let hops = shakes(0.08, 0.6, 2), on = k((0.04, 0), (0.14, 1), (0.8, 1), (0.94, 0))
             l.head = 0.9 * hops; l.tilt = 5 * sin(p * 4 * .pi) * on; l.fuss = sin(p * 4 * .pi) * on; l.smile = on; l.squint = 0.3 * on
             l.pawY = (0.8 * hops, 0.8 * hops); l.front = on
-        case .magic:            // a little magic: her horn glows, sparkles drift off its tip, and she watches them go, delighted
-            let glow = k((0.06, 0), (0.2, 1), (0.66, 1), (0.84, 0))
-            l.glow = glow; l.gazeY = 0.75 * glow; l.gazeX = 0.35 * sin(p * 2 * .pi) * glow; l.head = 0.3 * glow
-            l.smile = k((0.2, 0), (0.34, 1), (0.88, 1), (1, 0)); l.wide = 0.4 * k((0.16, 0), (0.24, 1), (0.4, 1), (0.5, 0))
-        case .temper:           // loses her temper: brows down, horn ablaze, she stamps, three times, and huffs; then tosses her mane, over it
+        case .magic:            // a little magic: the tip of her horn glints, and wherever the braincell is, it rises, turns a slow circle, and settles
+            let glow = k((0.06, 0), (0.18, 1), (0.7, 1), (0.86, 0)), lift = k((0.14, 0), (0.32, 1), (0.7, 1), (0.88, 0))
+            let turn = 2 * .pi * smooth((p - 0.3) / 0.42)
+            l.glow = glow; l.toy = (0.9 * sin(turn) * lift, 1.6 * lift + 0.8 * (1 - cos(turn)) * lift)
+            l.gazeY = 0.6 * glow; l.tilt = -2 * toward * glow; l.head = 0.25 * glow; l.smile = k((0.24, 0), (0.38, 1), (0.88, 1), (1, 0))
+        case .temper:           // loses her temper: brows down, she stamps, three times, and huffs; then tosses her mane, over it
             let mad = k((0.04, 0), (0.12, 1), (0.66, 1), (0.78, 0)), stamp = [0.24, 0.38, 0.52].map { pow(max(0, 1 - abs(p - $0) / 0.06), 2) }.reduce(0, +) * fade
-            l.brow = mad; l.frown = 0.95 * mad; l.glow = mad; l.squint = 0.3 * mad; l.gazeX = 0.8 * toward * mad
+            l.brow = mad; l.frown = 0.95 * mad; l.squint = 0.3 * mad; l.gazeX = 0.8 * toward * mad
             l.pawY = (1.6 * mad - 1.5 * stamp, 1.6 * mad - 1.5 * stamp); l.squash = 0.35 * stamp; l.head = -0.3 * stamp
             l.fuss = shakes(0.8, 0.16, 2); l.smile = 0.5 * k((0.84, 0), (0.92, 1), (1, 0))
-        case .rainbow:          // her horn aglow, she draws a rainbow over to the one beside her, and beams at it
+        case .levitate:         // a glint at the tip of her horn, and she sends the braincell over to the one beside her by magic, watching it go
             let up = k((0.04, 0), (0.16, 1), (0.84, 1), (0.96, 0))
-            l.glow = k((0.08, 0), (0.2, 1), (0.5, 1), (0.62, 0)); l.tilt = -5 * toward * up; l.gazeX = 0.6 * toward * up; l.gazeY = 0.6 * up
-            l.head = 0.4 * up; l.smile = k((0.4, 0), (0.52, 1), (0.9, 1), (1, 0)); l.front = k((0.6, 0), (0.7, 1), (0.84, 1), (0.94, 0))
-        case .dispel:           // her horn aglow, she points it at the raincloud over the other, and it's gone in a burst of sparkles
+            l.glow = k((0.08, 0), (0.2, 1), (0.6, 1), (0.72, 0)); l.tilt = -4 * toward * up; l.head = 0.3 * up
+            l.smile = k((0.5, 0), (0.62, 1), (0.9, 1), (1, 0)); l.squint = 0.25 * k((0.08, 0), (0.2, 1), (0.3, 1), (0.4, 0))
+        case .dispel:           // she points her horn at the raincloud over the other: a glint at its tip, and the cloud is gone
             let aim = k((0.04, 0), (0.18, 1), (0.6, 1), (0.74, 0))
-            l.glow = k((0.1, 0), (0.22, 1), (0.5, 1), (0.62, 0)); l.tilt = -6 * toward * aim; l.lean = 0.6 * toward * aim
+            l.glow = k((0.3, 0), (0.4, 1), (0.48, 1), (0.6, 0)); l.tilt = -6 * toward * aim; l.lean = 0.6 * toward * aim
             l.gazeX = 0.8 * toward * aim; l.gazeY = 0.55 * aim; l.head = 0.3 * aim; l.smile = k((0.54, 0), (0.64, 1), (0.9, 1), (1, 0)); l.fuss = shakes(0.66, 0.2, 2)
         case .harrumph:         // harrumph: a sharp huff, brow down hard, and a puff of steam either side; then back to glowering
             let huff = k((0.16, 0), (0.28, 1), (0.44, 1), (0.62, 0)), snort = pow(max(0, 1 - abs(p - 0.3) / 0.06), 2) * fade
@@ -2491,7 +2488,7 @@ final class Twins: NSView {
              .whistle, .polish, .balance, .stroke, .prod, .catchZ, .aww, .ears, .prop, .dream, .jostled, .slump,
              .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .huff, .cheer,
              .bloom, .bunny, .blown, .scheme, .cackle, .fork, .curse, .goofy, .yuk, .pratfall, .shrug, .daydream, .flutter,
-             .prance, .magic, .temper, .rainbow, .dispel:
+             .prance, .magic, .temper, .levitate, .dispel:
             break       // just the little ones
         }
         return l
@@ -2739,7 +2736,7 @@ final class Twins: NSView {
         switch look {
         case .plain, .tooth, .grump:        // (a tooth, or a brow, is part of its face)
             break
-        case .devil:        // two big horns, curving up and in (they glow when it puts a curse on someone)
+        case .devil:        // two big horns, curving up and in
             let (p, n) = on(0.58), d = CGVector(dx: n.dy, dy: -n.dx)       // out from the dome, and along it toward the top
             func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: p.x + x * d.dx + y * n.dx, y: p.y + x * d.dy + y * n.dy) }
             let horn = NSBezierPath()       // thick at the root, bowed outward, and hooked in to a sharp point
@@ -2751,7 +2748,6 @@ final class Twins: NSView {
             let other = horn.copy() as! NSBezierPath
             other.transform(using: mirror)
             fill.append(horn); fill.append(other)
-            if glow > 0 { lit.append(horn); lit.append(other) }
         case .sprout:       // a little sprout, two round leaves on a short stem (it sways, wilts as it sleeps, and flowers when a to-do is done)
             let (p, n) = on(0.93), sway = 0.5 * fuss - 0.9 * droop
             let tip = NSPoint(x: p.x + n.dx * 0.3 + sway, y: p.y + 2.1 - 0.7 * droop)
@@ -2763,7 +2759,7 @@ final class Twins: NSView {
                 put.rotate(byDegrees: side * (24 - 50 * droop + 10 * fuss * side)); leaf.transform(using: put); fill.append(leaf)
             }
             if glow > 0 { lit.appendOval(in: NSRect(x: tip.x - 0.9 * glow, y: tip.y + 0.55 - 0.9 * glow, width: 1.8 * glow, height: 1.8 * glow)) }
-        case .unicorn:      // a spiral horn on top, leaning forward, and a curl of mane behind it (the horn glows when she makes magic, or loses her temper)
+        case .unicorn:      // a spiral horn on top, leaning forward, and a curl of mane behind it (its tip glints when she makes magic)
             let (p, _) = on(0.9, right: true), lean: CGFloat = 0.12 + 0.05 * fuss
             let base = NSPoint(x: p.x - 0.1, y: p.y - 0.5), tip = NSPoint(x: base.x + 4.0 * sin(lean), y: base.y + 4.0 * cos(lean))
             let across = CGVector(dx: cos(lean), dy: -sin(lean))
@@ -2778,7 +2774,7 @@ final class Twins: NSView {
                 cuts.move(to: NSPoint(x: c.x - half * across.dx, y: c.y - half * across.dy - 0.3))
                 cuts.line(to: NSPoint(x: c.x + half * across.dx, y: c.y + half * across.dy + 0.3))
             }
-            if glow > 0 { lit.append(horn) }
+            if glow > 0 { lit.append(glint(tip.x, tip.y + 0.2, 1.25 * min(1, glow))) }       // (a glint at its tip, as she makes magic)
             let (q, m) = on(0.74)       // the mane: two curls, tossed now and then
             for (n, size) in [(CGFloat(0), CGFloat(1.0)), (1, 0.78)] {
                 let curl = NSBezierPath(ovalIn: NSRect(x: -1.1 * size, y: -0.7 * size, width: 2.2 * size, height: 1.4 * size))
@@ -2789,45 +2785,66 @@ final class Twins: NSView {
         return (fill, lines, lit, cuts)
     }
 
-    /// A face's own features, for its look: the devil's wicked brows (as strong as brow), the grump's one long
-    /// brow, furrowed (as much as cross), and the bumpkin's buck tooth. They go with the eyes: cut out of mine,
-    /// and solid on a friend's.
-    static func features(_ look: Look?, _ cx: CGFloat, eyes y: CGFloat, gap: CGFloat, size es: CGFloat, brow: CGFloat, cross: CGFloat, lift: CGFloat) -> NSBezierPath {
+    /// Fine lines of a face's own, for its look: the grump's one long brow, low over both eyes and furrowed in the middle
+    /// (as much as cross), and the bumpkin's lazy, lopsided grin (as wide as grin). Cut out of mine; in ink on a friend's.
+    static func marks(_ look: Look, _ cx: CGFloat, eyes y: CGFloat, gap: CGFloat, size es: CGFloat, cross: CGFloat, grin: CGFloat) -> NSBezierPath {
         let path = NSBezierPath()
-        let above = y + es * (1.75 + 0.45 * lift)      // just over the tops of the eyes (raised, in surprise)
-        if brow > 0.02, look != .grump {        // two wicked brows, down toward the middle
-            for side: CGFloat in [-1, 1] {
-                let inner = NSPoint(x: cx + side * (gap - 0.95 * es), y: above - 0.25 * es * brow)
-                let outer = NSPoint(x: cx + side * (gap + 1.25 * es), y: above + 0.95 * es * brow)
-                let thick = 0.62 * es * min(1, brow * 1.6)
-                path.move(to: inner); path.line(to: outer)
-                path.line(to: NSPoint(x: outer.x, y: outer.y + thick)); path.line(to: NSPoint(x: inner.x, y: inner.y + thick)); path.close()
-            }
-        }
-        if look == .grump {                     // one long brow, low over both eyes, dipping in the middle: as cross as can be
-            let dip = es * (0.35 + 0.55 * cross), reach = gap + 1.35 * es, thick = 0.7 * es, lift = es * 0.15
-            path.move(to: NSPoint(x: cx - reach, y: above + lift))
-            path.curve(to: NSPoint(x: cx, y: above + lift - dip), controlPoint1: NSPoint(x: cx - reach * 0.6, y: above + lift + 0.1), controlPoint2: NSPoint(x: cx - 0.5 * es, y: above + lift - dip))
-            path.curve(to: NSPoint(x: cx + reach, y: above + lift), controlPoint1: NSPoint(x: cx + 0.5 * es, y: above + lift - dip), controlPoint2: NSPoint(x: cx + reach * 0.6, y: above + lift + 0.1))
-            path.line(to: NSPoint(x: cx + reach - 0.2, y: above + lift + thick))
-            path.curve(to: NSPoint(x: cx, y: above + lift - dip + thick), controlPoint1: NSPoint(x: cx + reach * 0.6, y: above + lift + thick + 0.1), controlPoint2: NSPoint(x: cx + 0.5 * es, y: above + lift - dip + thick))
-            path.curve(to: NSPoint(x: cx - reach + 0.2, y: above + lift + thick), controlPoint1: NSPoint(x: cx - 0.5 * es, y: above + lift - dip + thick), controlPoint2: NSPoint(x: cx - reach * 0.6, y: above + lift + thick + 0.1))
-            path.close()
+        path.lineWidth = es > 1 ? 0.72 : 0.5; path.lineCapStyle = .round; path.lineJoinStyle = .round
+        if look == .grump {
+            let over = y + 1.2 * es + 0.55, reach = gap + 1.15 * es, dip = (0.25 + 0.45 * min(1, cross)) * es
+            path.move(to: NSPoint(x: cx - reach, y: over + 0.15 * es))
+            path.curve(to: NSPoint(x: cx, y: over - dip), controlPoint1: NSPoint(x: cx - 0.55 * reach, y: over + 0.2 * es), controlPoint2: NSPoint(x: cx - 0.55 * es, y: over - dip))
+            path.curve(to: NSPoint(x: cx + reach, y: over + 0.15 * es), controlPoint1: NSPoint(x: cx + 0.55 * es, y: over - dip), controlPoint2: NSPoint(x: cx + 0.55 * reach, y: over + 0.2 * es))
+        } else if look == .tooth {
+            let m = grinLine(cx, eyes: y, size: es, grin: grin)
+            path.move(to: m[0]); path.curve(to: m[3], controlPoint1: m[1], controlPoint2: m[2])
         }
         return path
     }
-
-    /// The bumpkin's one buck tooth, off to one side, just below its eyes (or hanging from the top of its mouth, when that's open).
-    static func tooth(_ cx: CGFloat, eyes y: CGFloat, size es: CGFloat, mouth: CGFloat, grow: CGFloat = 0) -> NSBezierPath {
-        let tooth = NSBezierPath(), w = 0.68 * es + grow, h = 1.9 * es + grow, r = 0.42 * es + grow     // square at the top, rounded at the bottom
-        tooth.move(to: NSPoint(x: -w, y: 0)); tooth.line(to: NSPoint(x: w, y: 0)); tooth.line(to: NSPoint(x: w, y: -h + r))
-        tooth.curve(to: NSPoint(x: w - r, y: -h), controlPoint1: NSPoint(x: w, y: -h + 0.45 * r), controlPoint2: NSPoint(x: w - 0.45 * r, y: -h))
-        tooth.line(to: NSPoint(x: -w + r, y: -h))
-        tooth.curve(to: NSPoint(x: -w, y: -h + r), controlPoint1: NSPoint(x: -w + 0.45 * r, y: -h), controlPoint2: NSPoint(x: -w, y: -h + 0.45 * r))
-        tooth.close()
-        var put = AffineTransform(translationByX: cx + 1.0 * es, byY: y - 1.6 * es + 0.55 * mouth * es)
-        put.rotate(byDegrees: -8); tooth.transform(using: put)
+    /// The bumpkin's grin: low on the left, curling up on the right, as a curve's four points.
+    static func grinLine(_ cx: CGFloat, eyes y: CGFloat, size es: CGFloat, grin: CGFloat) -> [NSPoint] {
+        let my = y - 2.25 * es, g = min(1, grin)
+        return [NSPoint(x: cx - 1.95 * es, y: my + 0.2 + 0.35 * g), NSPoint(x: cx - 0.9 * es, y: my - 0.3 - 0.35 * g),
+                NSPoint(x: cx + 1.0 * es, y: my - 0.25 - 0.4 * g), NSPoint(x: cx + 2.15 * es, y: my + 0.45 + 0.5 * g)]
+    }
+    static func onGrin(_ m: [NSPoint], _ u: CGFloat) -> NSPoint {
+        let v = 1 - u
+        return NSPoint(x: v * v * v * m[0].x + 3 * v * v * u * m[1].x + 3 * v * u * u * m[2].x + u * u * u * m[3].x,
+                       y: v * v * v * m[0].y + 3 * v * v * u * m[1].y + 3 * v * u * u * m[2].y + u * u * u * m[3].y)
+    }
+    /// Its one buck tooth, hanging from its grin on the right: drawn as a fine outline, so it shows white.
+    static func tooth(_ cx: CGFloat, eyes y: CGFloat, size es: CGFloat, grin: CGFloat) -> NSBezierPath {
+        let m = grinLine(cx, eyes: y, size: es, grin: grin), a = onGrin(m, 0.6), b = onGrin(m, 0.8), h = 1.15 * es, r = 0.3 * es
+        let tooth = NSBezierPath()
+        tooth.move(to: a); tooth.line(to: NSPoint(x: a.x, y: a.y - h + r))
+        tooth.curve(to: NSPoint(x: a.x + r, y: a.y - h), controlPoint1: NSPoint(x: a.x, y: a.y - h + 0.45 * r), controlPoint2: NSPoint(x: a.x + 0.45 * r, y: a.y - h))
+        tooth.line(to: NSPoint(x: b.x - r, y: b.y - h))
+        tooth.curve(to: NSPoint(x: b.x, y: b.y - h + r), controlPoint1: NSPoint(x: b.x - 0.45 * r, y: b.y - h), controlPoint2: NSPoint(x: b.x, y: b.y - h + 0.45 * r))
+        tooth.line(to: b)
         return tooth
+    }
+    /// The bumpkin's grin, open (as far as open): the grin along the top, and its tooth hanging down inside.
+    static func gape(_ cx: CGFloat, eyes y: CGFloat, size es: CGFloat, grin: CGFloat, open: CGFloat) -> (mouth: NSBezierPath, tooth: NSBezierPath) {
+        let m = grinLine(cx, eyes: y, size: es, grin: grin), drop = 1.5 * min(1.2, open) * es
+        let mouth = NSBezierPath()
+        mouth.move(to: m[0]); mouth.curve(to: m[3], controlPoint1: m[1], controlPoint2: m[2])
+        mouth.curve(to: m[0], controlPoint1: NSPoint(x: m[2].x, y: m[2].y - drop), controlPoint2: NSPoint(x: m[1].x, y: m[1].y - drop))
+        mouth.close()
+        let a = onGrin(m, 0.6), b = onGrin(m, 0.8), h = min(1.0 * es, 0.4 + 0.75 * drop)
+        let tooth = NSBezierPath()
+        tooth.move(to: NSPoint(x: a.x, y: a.y + 0.3)); tooth.line(to: NSPoint(x: a.x, y: a.y - h)); tooth.line(to: NSPoint(x: b.x, y: b.y - h)); tooth.line(to: NSPoint(x: b.x, y: b.y + 0.3)); tooth.close()
+        return (mouth, tooth)
+    }
+
+    /// A four-pointed glint, centred on (x, y).
+    static func glint(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> NSBezierPath {
+        let pinch = r * 0.22, path = NSBezierPath()
+        path.move(to: NSPoint(x: x, y: y + r)); path.line(to: NSPoint(x: x + pinch, y: y + pinch))
+        path.line(to: NSPoint(x: x + r, y: y)); path.line(to: NSPoint(x: x + pinch, y: y - pinch))
+        path.line(to: NSPoint(x: x, y: y - r)); path.line(to: NSPoint(x: x - pinch, y: y - pinch))
+        path.line(to: NSPoint(x: x - r, y: y)); path.line(to: NSPoint(x: x - pinch, y: y + pinch))
+        path.close()
+        return path
     }
 
     /// A twin as a menu's picture: a little one with its look, or the big one, solid if it's mine and
@@ -2844,22 +2861,23 @@ final class Twins: NSView {
             cg.saveGState()
             NSBezierPath(rect: NSRect(x: 0, y: ledge, width: 18, height: 14)).addClip()
             let head = dome(cx, wide, top), extra = look.map { adorn($0, cx, wide, top) }
-            let eyes = NSBezierPath()
+            let eyes = NSBezierPath(), lazy: CGFloat = look == .tooth ? 0.8 : look == .sprout ? 0.42 : 0
             for side: CGFloat in [-1, 1] {
-                let w = (big ? 1.45 : 1) * s, k = 1.6 * w, x = cx + side * b.eyeGap * s, y = ledge + (b.top - b.eyeDrop) * s
+                let w = (big ? 1.45 : 1) * s, k = 1.6 * w, x = cx + side * b.eyeGap * s, y = ledge + (b.top - b.eyeDrop) * s, cross: CGFloat = big || look == .grump ? 0.35 : 0
+                let lid = k * (1 - lazy), scowl = lid * (1 - 0.9 * cross)
                 eyes.move(to: NSPoint(x: x - w, y: y))
-                eyes.curve(to: NSPoint(x: x + w, y: y), controlPoint1: NSPoint(x: x - w, y: y + k), controlPoint2: NSPoint(x: x + w, y: y + k))
+                eyes.curve(to: NSPoint(x: x + w, y: y), controlPoint1: NSPoint(x: x - w, y: y + (side > 0 ? scowl : lid)), controlPoint2: NSPoint(x: x + w, y: y + (side < 0 ? scowl : lid)))
                 eyes.curve(to: NSPoint(x: x - w, y: y), controlPoint1: NSPoint(x: x + w, y: y - k), controlPoint2: NSPoint(x: x - w, y: y - k))
             }
             let es = (big ? 1.45 : 1) * s, y = ledge + (b.top - b.eyeDrop) * s
-            eyes.append(features(look ?? .grump, cx, eyes: y, gap: b.eyeGap * s, size: es, brow: 0, cross: 0.35, lift: 0))
-            if look == .tooth { eyes.append(tooth(cx, eyes: y, size: es, mouth: 0)) }
+            let marks = Twins.marks(look ?? .grump, cx, eyes: y, gap: b.eyeGap * s, size: es, cross: 0.35, grin: 0)
+            if look == .tooth { marks.append(tooth(cx, eyes: y, size: es, grin: 0)) }
             NSColor.black.set()
             if solid {
                 head.fill(); extra?.fill.fill(); extra?.lines.stroke()
-                cg.setBlendMode(.destinationOut); eyes.fill(); extra?.cuts.stroke(); cg.setBlendMode(.normal)
+                cg.setBlendMode(.destinationOut); eyes.fill(); extra?.cuts.stroke(); marks.stroke(); cg.setBlendMode(.normal)
             } else {
-                head.lineWidth = 1.1; head.stroke(); extra?.fill.fill(); extra?.lines.stroke(); eyes.fill()
+                head.lineWidth = 1.1; head.stroke(); extra?.fill.fill(); extra?.lines.stroke(); eyes.fill(); marks.stroke()
                 cg.setBlendMode(.destinationOut); extra?.cuts.stroke(); cg.setBlendMode(.normal)
             }
             cg.restoreGState()
@@ -2908,9 +2926,14 @@ final class Twins: NSView {
             case .roll: e = u * u * (2 - u)                                                                                      // slow off the head, then away
             case .handed:                                                                                                         // held out between them, lower down, then taken
                 e = key(Double(u), [(0, 0), (0.3, 0.45), (0.55, 0.45), (1, 1)]); arc = -1.5 * key(Double(u), [(0, 0), (0.3, 1), (0.55, 1), (1, 0)])
+            case .loop: break                                                                                                     // by magic: up, a loop the loop, and down
             }
             let from = h.origin ?? point(h.from), to = point(h.to)
             spot = NSPoint(x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e)
+            if h.path == .loop {
+                let v = max(0, min(1, (u - 0.3) / 0.4)), turn = 2 * .pi * v * v * (3 - 2 * v), way: CGFloat = to.x >= from.x ? 1 : -1
+                spot.x += 1.6 * sin(turn) * way; arc += 1.6 * (1 - cos(turn))
+            }
         }
         var toy = CGPoint.zero
         for i in seats where shown[i] { toy.x += limb[i].toy.x * bod[i].scale; toy.y += limb[i].toy.y * bod[i].scale }
@@ -2926,7 +2949,7 @@ final class Twins: NSView {
         if cellUp < 1 { accent.setFill(); NSBezierPath(ovalIn: cellSpot).fill() }
 
         // Each twin: its head (and its look), and its face (eyes, and a mouth when it yawns). One on tiptoe at the back is drawn fainter.
-        struct Figure { let head, halo, face, eyes, inside, crosses, extra, lines, lit, cuts: NSBezierPath; let ko, fade, glow, glare: CGFloat }
+        struct Figure { let head, halo, face, marks, brows, inside, crosses, extra, lines, lit, cuts: NSBezierPath; let ko, fade, brow: CGFloat }
         func figure(_ i: Int) -> Figure {
             let t = bod[i], s = t.scale, big = i == 2, l = limb[i], cx = ox + at[i] + l.lean * s, down = drop(i), hollow = i != mine
             let look = big ? Look.grump : looks[i]
@@ -2951,75 +2974,79 @@ final class Twins: NSView {
                 gazeY = (0.35 * holds * (1 - perch) - 0.45 * perch + up) * aside + l.gazeY + 0.25 * l.smile
             }
             let open = 1.2 * (1 - 0.75 * pose["lid\(i)"]!) * (1 - 0.75 * min(1, l.squint)) * (1 - ko)
-            let face = NSBezierPath(), crosses = NSBezierPath()
+            // A bumpkin's lids hang half shut, and a sprout's a little: flat across the top. A start opens them.
+            let lazy = (look == .tooth ? 0.8 : look == .sprout ? 0.42 : 0) * (1 - min(1, 1.6 * l.wide))
+            let face = NSBezierPath(), crosses = NSBezierPath(), brows = NSBezierPath()
+            brows.lineWidth = 0.5 * es; brows.lineCapStyle = .round
             for side: CGFloat in [-1, 1] {
                 // Wide with alarm, the eyes grow. Without a braincell, they wander off in different directions.
                 let x = cx + side * (t.eyeGap + 0.5 * l.derp * es) + gazeX * (1 - ko), y = t.eyeY + down + gazeY * (1 - ko) + side * 0.7 * l.derp * es
                 let winks = min(1, max(0, side * l.wink)), stays = min(1, max(0, -side * l.wink))      // winking: this eye shuts, or stays open
                 let w = es * (1 + 0.3 * l.wide) * (1 + 0.22 * side * l.derp), k = open * (1 - 0.75 * winks) * 4 / 3 * w
                 let low = k * (1.55 * l.smile * (1 - stays) - 1)        // the lower lid curves down (an oval) or, smiling, up
-                let scowl = k * (1 - 0.9 * l.frown)                                              // cross: the upper lid slopes down toward the nose
+                let lid = k * (1 - lazy), scowl = lid * (1 - 0.9 * l.frown)                   // cross: the upper lid slopes down toward the nose
                 face.move(to: NSPoint(x: x - w, y: y))
-                face.curve(to: NSPoint(x: x + w, y: y), controlPoint1: NSPoint(x: x - w, y: y + (side > 0 ? scowl : k)), controlPoint2: NSPoint(x: x + w, y: y + (side < 0 ? scowl : k)))
+                face.curve(to: NSPoint(x: x + w, y: y), controlPoint1: NSPoint(x: x - w, y: y + (side > 0 ? scowl : lid)), controlPoint2: NSPoint(x: x + w, y: y + (side < 0 ? scowl : lid)))
                 face.curve(to: NSPoint(x: x - w, y: y), controlPoint1: NSPoint(x: x + w, y: y + low), controlPoint2: NSPoint(x: x - w, y: y + low))
                 face.close()
                 for slant: CGFloat in [-1, 1] {
                     crosses.move(to: NSPoint(x: x - 0.75 * es, y: y - 0.75 * es * slant)); crosses.line(to: NSPoint(x: x + 0.75 * es, y: y + 0.75 * es * slant))
                 }
-            }
-            let eyes = look == .devil && l.glow > 0 ? face.copy() as! NSBezierPath : NSBezierPath(), eyeY = t.eyeY + down     // (to burn, see render)
-            face.append(Twins.features(look, cx, eyes: eyeY, gap: t.eyeGap, size: es, brow: l.brow, cross: l.frown, lift: l.wide))
-            // A mouth only while it says something (or yawns, or sings): otherwise there's none at all.
-            let inside = NSBezierPath()         // what shows inside an open mouth: the bumpkin's tooth
-            var mouthTop: CGFloat?
-            if l.mouth > 0 {
-                let m = oval(cx, eyeY - 2.4 * es, 0.85 * l.mouth * es, 1.15 * l.mouth * es); face.appendOval(in: m); mouthTop = m.maxY
-            }
-            if l.talk > 0.01 {
-                let m = oval(cx + 0.15 * es, eyeY - 2.5 * es, (0.72 + 0.38 * l.talk) * es, (0.2 + 0.78 * l.talk) * es); face.appendOval(in: m); mouthTop = max(mouthTop ?? m.maxY, m.maxY)
-            }
-            if look == .tooth {
-                if let top = mouthTop {         // the tooth hangs down inside it
-                    let open = top - (eyeY - 2.4 * es)
-                    inside.appendRoundedRect(NSRect(x: cx + 0.35 * es, y: top - min(1.2 * es, 1.1 * open + 0.15), width: 0.95 * es, height: min(1.2 * es, 1.1 * open + 0.15) + 0.4), xRadius: 0.25, yRadius: 0.25)
-                } else if hollow {
-                    face.append(Twins.tooth(cx, eyes: eyeY, size: es, mouth: 0))
-                } else {        // on mine, outlined: a white tooth, not a hole
-                    face.append(Twins.tooth(cx, eyes: eyeY, size: es, mouth: 0, grow: 0.34)); inside.append(Twins.tooth(cx, eyes: eyeY, size: es, mouth: 0))
+                if l.brow > 0.01 {      // a wicked brow: a short, fine line just over the eye, down toward the middle
+                    let over = y + 1.2 * es + 0.5, inner = NSPoint(x: x - side * 0.75 * w, y: over - 0.4 * es), outer = NSPoint(x: x + side * 1.05 * w, y: over + 0.45 * es)
+                    brows.move(to: inner)
+                    brows.curve(to: outer, controlPoint1: NSPoint(x: inner.x + side * 0.6 * w, y: inner.y + 0.12), controlPoint2: NSPoint(x: outer.x - side * 0.5 * w, y: outer.y - 0.05))
                 }
+            }
+            // Lines of its look's own (the grump's brow, the bumpkin's grin and tooth), and a mouth only while it talks
+            // (or yawns, or sings): otherwise there's none at all.
+            let eyeY = t.eyeY + down, marks = Twins.marks(look, cx + gazeX * 0.6 * (1 - ko), eyes: eyeY + gazeY * 0.6 * (1 - ko), gap: t.eyeGap, size: es, cross: l.frown, grin: l.smile)
+            let inside = NSBezierPath()         // what shows in an open mouth: the bumpkin's tooth
+            if look == .tooth {
+                let gape = max(1.1 * l.talk, 1.4 * l.mouth)
+                if gape > 0.03 {
+                    let (mouth, tooth) = Twins.gape(cx, eyes: eyeY, size: es, grin: l.smile, open: gape)
+                    face.append(mouth); inside.append(tooth)
+                } else {
+                    marks.append(Twins.tooth(cx, eyes: eyeY, size: es, grin: l.smile))
+                }
+            } else {
+                if l.mouth > 0 { face.appendOval(in: oval(cx, eyeY - 2.4 * es, 0.85 * l.mouth * es, 1.15 * l.mouth * es)) }
+                if l.talk > 0.01 { face.appendOval(in: oval(cx + 0.15 * es, eyeY - 2.35 * es, (0.5 + 0.32 * l.talk) * es, (0.12 + 0.55 * l.talk) * es)) }
             }
             if l.tilt != 0 || l.squash != 0 {
                 var bend = AffineTransform(translationByX: cx, byY: 0)
                 bend.rotate(byDegrees: l.tilt)
                 bend.scale(x: 1 + 0.08 * l.squash, y: 1 - 0.2 * l.squash)
                 bend.translate(x: -cx, y: 0)
-                for path in [head, halo, face, eyes, inside, crosses, extra, lines, lit, cuts] { path.transform(using: bend) }
+                for path in [head, halo, face, marks, brows, inside, crosses, extra, lines, lit, cuts] { path.transform(using: bend) }
             }
             head.lineWidth = big ? 1.3 : 1.1
             crosses.lineWidth = 0.6 * es; crosses.lineCapStyle = .round
-            return Figure(head: head, halo: halo, face: face, eyes: eyes, inside: inside, crosses: crosses, extra: extra, lines: lines, lit: lit, cuts: cuts,
-                          ko: ko, fade: 1 - (1 - Twins.backInk) * back(i), glow: l.glow, glare: look == .devil ? l.glow : 0)
+            return Figure(head: head, halo: halo, face: face, marks: marks, brows: brows, inside: inside, crosses: crosses, extra: extra, lines: lines, lit: lit, cuts: cuts,
+                          ko: ko, fade: 1 - (1 - Twins.backInk) * back(i), brow: min(1, l.brow))
         }
         func render(_ i: Int, _ f: Figure) {
             let ink = ink.withAlphaComponent(ink.alphaComponent * f.fade)
-            if i != mine {      // a friend's is an outline with solid eyes
-                ink.setStroke(); f.head.stroke(); f.lines.stroke()
+            if i != mine {      // a friend's is an outline with solid eyes, and fine lines
+                ink.setStroke(); f.head.stroke(); f.lines.stroke(); f.marks.stroke()
                 ink.setFill(); f.extra.fill(); f.face.fill()
+                ink.withAlphaComponent(ink.alphaComponent * f.brow).setStroke(); f.brows.stroke()
                 cg.setBlendMode(.clear); f.cuts.stroke(); f.inside.fill(); cg.setBlendMode(.normal)
                 ink.withAlphaComponent(ink.alphaComponent * f.ko).setStroke(); f.crosses.stroke()
-            } else {            // mine is solid, with the eyes cut out
+            } else {            // mine is solid, with its eyes and lines cut out
                 ink.setFill(); f.head.fill()
                 cg.setBlendMode(.copy); f.extra.fill(); cg.setBlendMode(.normal)        // (where it overlaps the head, not inked twice)
                 ink.setStroke(); f.lines.stroke()
                 cg.setBlendMode(.destinationOut)
                 NSColor.black.setFill(); f.face.fill()
-                NSColor.black.setStroke(); f.cuts.stroke()
+                NSColor.black.setStroke(); f.cuts.stroke(); f.marks.stroke()
+                NSColor.black.withAlphaComponent(f.brow).setStroke(); f.brows.stroke()
                 NSColor.black.withAlphaComponent(f.ko).setStroke(); f.crosses.stroke()
                 cg.setBlendMode(.normal)
                 cg.setBlendMode(.copy); ink.setFill(); f.inside.fill(); cg.setBlendMode(.normal)
             }
-            if f.glow > 0 { accent.withAlphaComponent(min(1, f.glow) * f.fade).setFill(); f.lit.fill() }     // a flower, or a glowing horn
-            if f.glare > 0 { accent.withAlphaComponent(min(1, f.glare) * f.fade).setFill(); f.eyes.fill() }   // a devil's eyes, burning
+            accent.withAlphaComponent(f.fade).setFill(); f.lit.fill()      // a sprout's flower, or the glint at the tip of a unicorn's horn
         }
         func clear(_ paths: [NSBezierPath]) { cg.setBlendMode(.clear); paths.forEach { $0.fill() }; cg.setBlendMode(.normal) }
         func gap(_ f: Figure) { clear([f.halo]) }     // a thin gap around one in front, so whoever's behind it stands apart, at full strength
@@ -3119,18 +3146,18 @@ final class Twins: NSView {
 
         for w in wisps {        // they fade as they go, and with their twin if it ducks away; a caught one is gone at once
             let p = CGFloat((now - w.start) / w.life), t = CGFloat(now - w.start)
-            guard p > 0, p < 1, p < w.gone + 0.04 else { continue }
+            guard p > 0, p < 1, p < w.gone + (w.kind == .cloud ? 0.1 : 0.04) else { continue }
             let envelope: CGFloat
             switch w.kind {
             case .spark: envelope = min(1, p * 10) * min(1, (1 - p) * 2.5)
             case .flash: envelope = 1
             case .snow, .orbit: envelope = min(1, p * 6) * min(1, (1 - p) * 4)
             case .cloud, .drift, .butterfly: envelope = min(1, p * 8) * min(1, (1 - p) * 6)
-            case .rainbow: envelope = min(1, (1 - p) * 4)
             case .puff: envelope = min(1, p * 6) * (1 - p)
             default: envelope = min(1, p * 4) * (1 - p)
             }
-            let fade = envelope * max(0, min(1, pose["up\(w.who)"]!)) * min(1, (w.gone + 0.04 - p) / 0.04) * (1 - (1 - Twins.backInk) * back(w.who))
+            let tail: CGFloat = w.kind == .cloud ? 0.1 : 0.04
+            let fade = envelope * max(0, min(1, pose["up\(w.who)"]!)) * min(1, (w.gone + tail - p) / tail) * (1 - (1 - Twins.backInk) * back(w.who))
             let shade = ink.withAlphaComponent(ink.alphaComponent * fade), path = NSBezierPath()
             switch w.kind {
             case .sweat:        // a bead of sweat runs down beside the head
@@ -3180,60 +3207,50 @@ final class Twins: NSView {
                 }
             case .flash:        // a camera's flash: a glint that pops, and is gone
                 accent.withAlphaComponent(fade).setFill(); star(ox + w.x, min(w.y, ceiling - 2.8), 2.6 * pow(sin(.pi * min(1, p * 1.6)), 2))
-            case .cloud, .drift:    // a raincloud over a twin's head (a curse, or a grump's own), or a little cloud drifting by overhead
-                let z = w.size, rain = w.kind == .cloud
-                let x = rain ? ox + at[w.who] : ox + w.x + w.vx * t, y = rain ? min(bod[w.who].top + (w.who == 2 ? 4.6 : 4.0), ceiling - 2.6 * z) : min(w.y, ceiling - 2.4 * z)
-                path.appendOval(in: oval(x - 1.7 * z, y, 1.25 * z, 1.15 * z)); path.appendOval(in: oval(x, y + 0.55 * z, 1.65 * z, 1.5 * z))
-                path.appendOval(in: oval(x + 1.6 * z, y - 0.05 * z, 1.2 * z, 1.1 * z)); path.appendRect(NSRect(x: x - 1.7 * z, y: y - 1.1 * z, width: 3.3 * z, height: 1.1 * z))
-                path.windingRule = .nonZero
-                shade.setFill(); path.fill()
-                if rain, p > 0.12 {
+            case .cloud, .drift:    // a little raincloud over a twin's head (a curse, or a grump's own), or a cloud drifting by overhead: just its outline
+                let rain = w.kind == .cloud, popped = w.gone < 1 ? max(0, min(1, (p - w.gone) / 0.1)) : 0      // (lifted, it puffs up and is gone)
+                let z = w.size * (1 + 0.25 * popped), x = rain ? ox + at[w.who] : ox + w.x + w.vx * t
+                let y = rain ? min(bod[w.who].top + (w.who == 2 ? 4.2 : 3.6), ceiling - 2.7 * z) : min(w.y, ceiling - 2.6 * z)
+                path.move(to: NSPoint(x: x + 2.05 * z, y: y)); path.line(to: NSPoint(x: x - 2.05 * z, y: y))
+                path.appendArc(withCenter: NSPoint(x: x - 1.25 * z, y: y + 0.72 * z), radius: 0.8 * z, startAngle: 205, endAngle: 75, clockwise: true)
+                path.appendArc(withCenter: NSPoint(x: x + 0.05 * z, y: y + 1.12 * z), radius: 1.05 * z, startAngle: 150, endAngle: 28, clockwise: true)
+                path.appendArc(withCenter: NSPoint(x: x + 1.3 * z, y: y + 0.66 * z), radius: 0.76 * z, startAngle: 105, endAngle: -35, clockwise: true)
+                path.close()
+                path.lineWidth = 0.5; path.lineJoinStyle = .round
+                shade.setStroke(); path.stroke()
+                if rain, p > 0.12, popped == 0 {      // and a few fine drops, falling
                     for n in 0..<3 {
-                        let fall = (CGFloat(t) * 1.7 + CGFloat(n) / 3).truncatingRemainder(dividingBy: 1), drop = NSBezierPath()
-                        let dx = x + (CGFloat(n) - 1) * 1.3 * z, dy = y - 1.3 * z - 2.6 * fall
-                        drop.move(to: NSPoint(x: dx, y: dy)); drop.line(to: NSPoint(x: dx - 0.12, y: dy - 0.75))
-                        drop.lineWidth = 0.45; drop.lineCapStyle = .round
-                        ink.withAlphaComponent(ink.alphaComponent * fade * (1 - fall)).setStroke(); drop.stroke()
+                        let fall = (CGFloat(t) * 1.5 + CGFloat(n) / 3).truncatingRemainder(dividingBy: 1), drop = NSBezierPath()
+                        let dx = x + (CGFloat(n) - 1) * 1.2 * z - 0.2, dy = y - 0.6 - 2.2 * fall
+                        drop.move(to: NSPoint(x: dx, y: dy)); drop.line(to: NSPoint(x: dx - 0.1, y: dy - 0.6))
+                        drop.lineWidth = 0.4; drop.lineCapStyle = .round
+                        ink.withAlphaComponent(ink.alphaComponent * fade * min(1, (1 - fall) * 2)).setStroke(); drop.stroke()
                     }
                 }
-            case .puff:         // a puff of steam, off the side of a head in a huff
-                let x = ox + w.x + w.side * 1.1 * p, y = w.y + 2.2 * p, r = (0.45 + 0.75 * p) * w.size
-                shade.setFill(); NSBezierPath(ovalIn: oval(x, y, r, r * 0.85)).fill()
+            case .puff:         // a little puff, off the side of a head in a huff: a ring that grows as it rises, and fades
+                let x = ox + w.x + w.side * 1.0 * p, y = w.y + 2.0 * p, r = (0.35 + 0.65 * p) * w.size
+                path.appendOval(in: oval(x, y, r, r * 0.9)); path.lineWidth = 0.4
+                shade.setStroke(); path.stroke()
             case .butterfly:    // a butterfly flutters down, settles on a sprout a while, and flutters off
-                let tip = NSPoint(x: ox + at[w.who] + limb[w.who].lean - 0.1, y: bod[w.who].top + drop(w.who) + 3.3), way = w.side
-                var x = tip.x, y = tip.y + 0.2, flap = 0.4 + 0.6 * abs(sin(CGFloat(t) * 3.5))
+                let tip = NSPoint(x: ox + at[w.who] + limb[w.who].lean - 0.1, y: bod[w.who].top + drop(w.who) + 3.2), way = w.side
+                var x = tip.x, y = tip.y, flap = 0.55 + 0.45 * abs(sin(CGFloat(t) * 2.2))
                 if p < 0.3 {
                     let u = p / 0.3, e = u * u * (3 - 2 * u)
-                    x = tip.x - way * 9 * (1 - e) + 0.8 * sin(u * 3 * .pi) * (1 - u); y = tip.y + 0.2 + 5 * (1 - e) + 1.2 * sin(u * .pi); flap = abs(sin(CGFloat(t) * 26))
+                    x = tip.x - way * 8 * (1 - e) + 0.7 * sin(u * 3 * .pi) * (1 - u); y = tip.y + 4.5 * (1 - e) + 1.0 * sin(u * .pi); flap = abs(sin(CGFloat(t) * 22))
                 } else if p > 0.7 {
                     let u = (p - 0.7) / 0.3, e = u * u
-                    x = tip.x + way * 9 * e + 0.6 * sin(u * 3 * .pi); y = tip.y + 0.2 + 6 * e; flap = abs(sin(CGFloat(t) * 26))
+                    x = tip.x + way * 8 * e + 0.5 * sin(u * 3 * .pi); y = tip.y + 5.5 * e; flap = abs(sin(CGFloat(t) * 22))
                 }
                 y = min(y, ceiling - 1.2)
-                for side: CGFloat in [-1, 1] {
-                    let wing = NSBezierPath(ovalIn: NSRect(x: 0, y: -0.55, width: 1.25, height: 1.1)), low = NSBezierPath(ovalIn: NSRect(x: 0, y: -0.95, width: 0.9, height: 0.75))
-                    var put = AffineTransform(translationByX: x, byY: y); put.scale(x: side * (0.25 + 0.75 * flap), y: 1)
+                for side: CGFloat in [-1, 1] {      // a tiny silhouette, wings beating
+                    let wing = NSBezierPath(ovalIn: NSRect(x: 0, y: -0.1, width: 1.05, height: 0.9)), low = NSBezierPath(ovalIn: NSRect(x: 0, y: -0.75, width: 0.75, height: 0.65))
+                    var put = AffineTransform(translationByX: x, byY: y); put.scale(x: side * (0.2 + 0.8 * flap), y: 1)
                     wing.transform(using: put); low.transform(using: put); path.append(wing); path.append(low)
                 }
-                accent.withAlphaComponent(fade).setFill(); path.fill()
-            case .rainbow:      // a rainbow, from a unicorn's horn over to another's head, drawn out from the horn
-                guard w.by >= 0, w.by < Twins.seats, shown[w.by] else { continue }
-                let from = NSPoint(x: ox + at[w.who] + limb[w.who].lean + 0.5, y: bod[w.who].top + drop(w.who) + 3.8), to = NSPoint(x: ox + at[w.by] + limb[w.by].lean, y: bod[w.by].top + drop(w.by) + 1.2)
-                let peak = min(max(from.y, to.y) + 5.5, ceiling - 0.6), grow = min(1, p / 0.28)
-                let colours: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple]
-                for (band, colour) in colours.enumerated() {
-                    let arc = NSBezierPath(), dip = CGFloat(band) * 0.42, steps = 18
-                    for n in 0...Int(CGFloat(steps) * grow) {
-                        let u = CGFloat(n) / CGFloat(steps), v = 1 - u
-                        let at = NSPoint(x: v * v * from.x + 2 * v * u * (from.x + to.x) / 2 + u * u * to.x, y: v * v * from.y + 2 * v * u * (2 * peak - (from.y + to.y) / 2) + u * u * to.y - dip)
-                        if n == 0 { arc.move(to: at) } else { arc.line(to: at) }
-                    }
-                    arc.lineWidth = 0.44; arc.lineCapStyle = .round; arc.lineJoinStyle = .round
-                    colour.withAlphaComponent(0.9 * fade).setStroke(); arc.stroke()
-                }
-            case .orbit:        // stars, round and round a dazed head
-                let a = CGFloat(t) * 6.5 + w.side, cx = ox + at[w.who] + limb[w.who].lean, cy = bod[w.who].top + drop(w.who) + 1.4
-                accent.withAlphaComponent(fade).setFill(); star(cx + 3.0 * cos(a), cy + 0.8 * sin(a), 0.95 * w.size)
+                shade.setFill(); path.fill()
+            case .orbit:        // little stars, round and round a dazed head
+                let a = CGFloat(t) * 6 + w.side, cx = ox + at[w.who] + limb[w.who].lean, cy = bod[w.who].top + drop(w.who) + 1.3
+                shade.setFill(); Twins.glint(cx + 2.8 * cos(a), cy + 0.7 * sin(a), 0.75 * w.size).fill()
             case .snow:         // a snowflake drifts down, rocking a little
                 let x = ox + w.x + 0.9 * sin(p * 5 + w.side), y = w.y + w.vy * t
                 for n in 0..<3 {

@@ -16,7 +16,7 @@ d=$(mktemp -d) && git clone --depth 1 https://github.com/Aeronyx/braincell "$d" 
 
 Required: Xcode Command Line Tools, macOS 13+, and Claude Code.
 That command prints the exact lines your friends should run, with your unique pairing code already in it. 
-When a newer version is out, an "Update" line appears in the twins' menu; one click installs it.
+When a newer version is out, Braincell installs it by itself within half an hour.
 Running the same command again does the same, or with `new` after `install.sh` gets a fresh pairing code.
 To see the twins without pairing, try:
 
@@ -38,7 +38,7 @@ your creature always stays out, even when alone.
 
 ## Is it safe?
 
-This is ~4,200 lines, nearly all Swift, that you can easily read (or ask your Claude to read) in one sitting, 
+This is ~4,300 lines, nearly all Swift, that you can easily read (or ask your Claude to read) in one sitting, 
 compiled locally. No account, analytics, or admin rights; just two creatures who crave company.
 
 - **All your prompts, code, and commands never leave your Mac.**

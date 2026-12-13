@@ -330,11 +330,11 @@ final class Twins: NSView {
         case tickle, squirm, jinx, brainwave, sing, join, paper, rock, huff, cheer
         case bob, huddle, cheese                    // everyone together: the wave, a huddle, and a photo
         case bloom, bunny                           // a sprout flowers when a to-do is done; the plain one makes ears of its paws
-        case scheme, snicker, fork                  // a devil's: a cheeky plan, a snicker, the braincell pinched with a pitchfork
-        case howdy, chuckle, pratfall, chew         // a cowboy's: a nod, a quiet chuckle, a slip off the ledge, a chew on its straw
-        case shrug, daydream, flutter               // a sprout's: whatever, its head in the clouds, a butterfly
-        case prance, magic, temper, levitate, dispel    // a unicorn's: a prance, a little magic, a tantrum, the braincell sent over by magic, a raincloud lifted
-        case harrumph, roll, glare, cursed          // a grump's: a huff, an eye-roll, a glare, and a raincloud all its own
+        case scheme, snicker, fork, simmer, loaf    // a devil's: a cheeky plan, a snicker, the braincell pinched with a pitchfork, a warm glow, a lean on its pitchfork
+        case howdy, chuckle, pratfall, chew, siesta     // a cowboy's: a nod, a quiet chuckle, a slip off the ledge, a chew on its straw, forty winks
+        case shrug, daydream, flutter, bask         // a sprout's: whatever, its head in the clouds, a butterfly, a spell in the sun
+        case prance, magic, temper, levitate, dispel, preen, stargaze  // a unicorn's: a prance, a little magic, a tantrum, the braincell sent over by magic, a raincloud lifted, a toss of her mane, a wish
+        case harrumph, roll, glare, cursed, tsk, mutter     // a grump's: a huff, an eye-roll, a glare, a raincloud all its own, a shake of the head, a mutter
         case chat, reply                            // a word between two of them
         case ship, blown, marvel                    // a push; the big one's sneeze; fireworks
         case tip, blow, offer, take, nudge, beckon, fumble, thanks     // ways the little ones pass the braincell, and get it
@@ -353,6 +353,10 @@ final class Twins: NSView {
     // and gives way the moment a gesture starts, so it never holds one up. The more of them there are, the
     // less often each one does, so a crowd is no busier than two.
     private enum Muse { case look(CGFloat, CGFloat), meet(CGFloat), tilt(CGFloat), nod, smile, hmm(CGFloat), shift(CGFloat), tap(CGFloat), shimmer }
+    // And while a unicorn thinks, her rainbow flows slowly up her horn, easing off when she stops (or waits on you): how far it's
+    // come, in bands, and how fast it's going (1: full speed). The clock ticks a few times a second for it, and no faster.
+    private var swirl = Array(repeating: (at: CGFloat(0), speed: CGFloat(0)), count: Twins.seats), swirled: CFTimeInterval = 0
+    private func thinking(_ who: Int) -> Bool { who != 2 && looks[who] == .unicorn && here[who] && awake[who] && doing[who] != .wait }
     private struct Musing { let muse: Muse, start: CFTimeInterval, length: Double; var cut: CFTimeInterval? }
     private var musing = Array(repeating: Musing?.none, count: Twins.seats)
     private var nextMuse = Array(repeating: CFTimeInterval(0), count: Twins.seats), nextBlink = Array(repeating: CFTimeInterval(0), count: Twins.seats)
@@ -464,18 +468,19 @@ final class Twins: NSView {
         var all: [(Move, Double)] = [(.hum, 3.4), (.scratch, 2.4), (.hop, 1.5), (.sneeze, 2.0), (.hiccup, 2.6), (.slowBlink, 3.0), (.peer, 3.0),
                                      (.giggle, 2.4), (.eureka, 2.6), (.sigh, 2.8)]
         if who != 2 { all += [(.whistle, 3.4), (.bashful, 3.4), (.wink, 2.0)] }
-        // and the habits of its own look's, twice as likely as any of those: a devil schemes and snickers, a cowboy nods,
-        // chuckles and chews its straw, a sprout shrugs and daydreams (and nods off), a unicorn prances and makes a little
-        // magic, and a grump (the big one always is) harrumphs and rolls its eyes
+        // and the habits of its own look's, twice as likely as any of those: a devil schemes, snickers, simmers and leans on
+        // its pitchfork; a cowboy nods, chuckles, chews its straw and takes forty winks; a sprout shrugs, daydreams (and
+        // nods off) and basks in the sun; a unicorn prances, makes a little magic, tosses her mane and makes a wish; and a
+        // grump (the big one always is) harrumphs, rolls its eyes, shakes its head and mutters
         let paws = who == 2 || !behind.contains(who)
         switch who == 2 ? .grump : looks[who] {
-        case .devil: all += [(.snicker, 2.6), (.snicker, 2.6)] + (paws ? [(.scheme, 3.2), (.scheme, 3.2)] : [])
-        case .cowboy: all += [(.howdy, 2.6), (.howdy, 2.6), (.chuckle, 2.2), (.chuckle, 2.2), (.chew, 3.2), (.chew, 3.2)]
-        case .sprout: all += [(.shrug, 2.6), (.shrug, 2.6), (.daydream, 4.6), (.daydream, 4.6), (.doze, 3.2)]
-        case .unicorn: all += [(.prance, 2.6), (.prance, 2.6), (.magic, 3.4), (.magic, 3.4)]
+        case .devil: all += [(.snicker, 2.6), (.snicker, 2.6), (.simmer, 4.2), (.simmer, 4.2)] + (paws ? [(.scheme, 3.2), (.scheme, 3.2), (.loaf, 4.6), (.loaf, 4.6)] : [])
+        case .cowboy: all += [(.howdy, 2.6), (.howdy, 2.6), (.chuckle, 2.2), (.chuckle, 2.2), (.chew, 3.2), (.chew, 3.2), (.siesta, 5.6), (.siesta, 5.6)]
+        case .sprout: all += [(.shrug, 2.6), (.shrug, 2.6), (.daydream, 4.6), (.daydream, 4.6), (.doze, 3.2), (.bask, 4.6), (.bask, 4.6)]
+        case .unicorn: all += [(.prance, 2.6), (.prance, 2.6), (.magic, 3.4), (.magic, 3.4), (.preen, 2.6), (.preen, 2.6), (.stargaze, 4.4), (.stargaze, 4.4)]
         case .grump:
             all.removeAll { [.giggle, .hum, .bashful, .whistle].contains($0.0) }       // (not one for giggling, or humming)
-            all += [(.harrumph, 2.6), (.harrumph, 2.6), (.roll, 2.4), (.roll, 2.4)]
+            all += [(.harrumph, 2.6), (.harrumph, 2.6), (.roll, 2.4), (.roll, 2.4), (.tsk, 2.8), (.tsk, 2.8), (.mutter, 3.2), (.mutter, 3.2)]
         case .plain: if paws { all += [(.bunny, 3.2), (.bunny, 3.2)] }
         }
         if who != 2, behind.contains(who) { all.removeAll { $0.0 == .scratch } }       // (a paw it can't be seen to raise)
@@ -840,6 +845,7 @@ final class Twins: NSView {
         doing[who] = what; since[who] = now
         holder = who
         guard awake[who] else { return }
+        if looks[who] == .unicorn { run() }     // (her rainbow starts, or stops)
         relax(who)
         if what == .wait || what == .tidy { interrupt(who, with: .act(what), for: what.beat) }      // worth showing right away
         else if gesture[who] == nil, now - acted[who] > rest(who) { start(.act(what), on: who, for: what.beat) }
@@ -1736,31 +1742,41 @@ final class Twins: NSView {
                  .pat, .patted, .stare, .blinks, .duck, .startle, .watch, .clap, .show, .ooh, .volley, .returnIt,
                  .hiccup, .slowBlink, .peer, .doze, .whistle, .polish, .balance, .stroke, .prod, .catchZ, .aww, .ears, .prop,
                  .giggle, .eureka, .sigh, .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .bob, .huddle,
-                 .cheese, .bunny, .ship, .blown, .marvel, .scheme, .snicker, .fork, .howdy, .chuckle, .pratfall, .chew, .shrug, .daydream, .flutter,
-                 .prance, .magic, .temper, .levitate, .dispel, .harrumph, .roll, .glare, .cursed, .chat, .reply: acted[who] = now
+                 .cheese, .bunny, .ship, .blown, .marvel, .scheme, .snicker, .fork, .simmer, .loaf, .howdy, .chuckle, .pratfall, .chew, .siesta,
+                 .shrug, .daydream, .flutter, .bask, .prance, .magic, .temper, .levitate, .dispel, .preen, .stargaze,
+                 .harrumph, .roll, .glare, .cursed, .tsk, .mutter, .chat, .reply: acted[who] = now
             default: break
             }
             gesture[who] = nil; ended = true; finished[who] = now
             if let next = queued[who] { queued[who] = nil; start(next.move, on: who, for: next.length, aim: next.aim) }
         }
         if ended { settleUp(); placeCell() }
+        let dt = CGFloat(min(0.25, now - swirled))
+        swirled = now
+        for who in 0..<Twins.seats where thinking(who) || swirl[who].speed > 0 {
+            let goal: CGFloat = thinking(who) ? 1 : 0
+            swirl[who].speed += (goal - swirl[who].speed) * min(1, dt / 0.7)
+            if goal == 0, swirl[who].speed < 0.03 { swirl[who].speed = 0 }
+            swirl[who].at = (swirl[who].at + Twins.swirlPace * swirl[who].speed * dt).truncatingRemainder(dividingBy: 6)     // (6: once round, and as it was)
+        }
+        let swirling = swirl.contains { $0.speed > 0 }
         wisps.removeAll { now - $0.start >= $0.life || CGFloat((now - $0.start) / $0.life) > $0.gone + ($0.kind == .cloud ? 0.1 : 0.04) }
         let still = tweens.isEmpty && hop == nil && !gesture.contains(where: { $0 != nil }) && !musing.contains(where: { $0 != nil }) && now - twinkle > 1.4
         // The big one's gestures, and anyone's blinks and musings, are so small that 30 frames a second will do (in a crowd, 20);
         // a z drifts so slowly that 20 will. The clock ticks only as fast as that, and stops once nothing moves.
         let gentle = (0..<Twins.seats).allSatisfy { $0 == 2 || gesture[$0] == nil } && hop == nil && now - twinkle > 1.4
             && tweens.keys.allSatisfy { $0.hasPrefix("lid") || $0 == "sink2" || $0 == "ko2" }
-        var wanted: Double = still ? (wisps.isEmpty ? 0 : 20) : gentle ? (awakeOut >= 4 ? 20 : 30) : 60
+        var wanted: Double = still ? (!wisps.isEmpty ? 20 : swirling && !unseen ? Twins.swirlRate : 0) : gentle ? (awakeOut >= 4 ? 20 : 30) : 60
         if unseen { wanted = min(wanted, 4) }       // out of sight: the story goes on, a few times a second, and nothing is drawn
         if wanted == 0 { frames?.invalidate(); frames = nil; rate = 0 } else if wanted != rate { pace(wanted) }
         var due = true
-        if !still, hop == nil, scene == nil, wisps.isEmpty, now - twinkle > 1.4 {     // (a pose held still: no need to draw it again)
+        if !still || swirling, hop == nil, scene == nil, wisps.isEmpty, now - twinkle > 1.4 {     // (a pose held still: no need to draw it again)
             let shows = sight(at: now)
             if shows == drawn { due = false } else { drawn = shows }
         } else {
             drawn = []
         }
-        if unseen { drawn = [] } else if due { redraw(copy: !gentle || still) }
+        if unseen { drawn = [] } else if due { redraw(copy: !gentle || still && !swirling) }     // (a rainbow alone isn't worth copying)
     }
 
     /// Everything a frame shows, as numbers, so one that would look just like the last needn't be drawn. Each is
@@ -1771,13 +1787,13 @@ final class Twins: NSView {
     private static let parts = ["cellUp", "perch", "center"] + (0..<Twins.seats).flatMap { i in ["paws", "up", "sink", "lid", "ko", "x", "rise", "reach"].map { $0 + "\(i)" } }
     private static let partSteps: [CGFloat] = [0.006, 0.012, 0.012] + (0..<Twins.seats).flatMap { _ in [0.025, 0.008, 0.03, 0.06, 0.06, 0.1, 0.1, 0.1] }
     private static let limbSteps: [CGFloat] = [1, 0.08, 0.08, 0.08, 0.6, 0.08, 0.08, 0.08, 0.08, 0.08, 0.05, 0.05, 0.04, 0.04, 0.1, 0.05, 0.05, 0.05,
-                                               0.008, 0.008, 0.04, 0.08, 0.08, 0.006, 0.006, 0.08, 0.08, 0.08, 0.08, 0.05, 0.08, 0.05, 0.05, 0.05, 0.05, 0.05, 0.04, 0.04]
+                                               0.008, 0.008, 0.04, 0.08, 0.08, 0.006, 0.006, 0.08, 0.08, 0.08, 0.08, 0.05, 0.08, 0.05, 0.05, 0.05, 0.05, 0.05, 0.04, 0.04, 0.05]
     private func sight(at now: CFTimeInterval) -> [CGFloat] {
         var all = zip(Twins.parts, Twins.partSteps).map { (pose[$0.0]! / $0.1).rounded() } + [CGFloat(cell.a), CGFloat(cell.b ?? -1)]
         for i in 0..<Twins.seats where pose["up\(i)"]! > 0 || pose["paws\(i)"]! > 0 {
             let l = limbs(i, at: now)
             let shows = [CGFloat(i), l.gazeX, l.gazeY, l.head, l.tilt, l.lean, l.pawX.0, l.pawX.1, l.pawY.0, l.pawY.1, l.squint, l.smile, l.mouth, l.squash, l.wide, l.frown,
-                         l.derp, l.daze, l.reach.x, l.reach.y, l.grip, l.rub.x, l.rub.y, l.pat.x, l.pat.y, l.tap, l.along, l.toy.x, l.toy.y, l.shine, l.front, l.wink, l.fuss, l.glow, l.brow, l.talk, l.fork, l.flow]
+                         l.derp, l.daze, l.reach.x, l.reach.y, l.grip, l.rub.x, l.rub.y, l.pat.x, l.pat.y, l.tap, l.along, l.toy.x, l.toy.y, l.shine, l.front, l.wink, l.fuss, l.glow, l.brow, l.talk, l.fork, l.flow, l.spread]
             all += zip(shows, Twins.limbSteps).map { ($0 / $1).rounded() }
         }
         return all
@@ -1806,12 +1822,14 @@ final class Twins: NSView {
         var talk: CGFloat = 0                           // a mouth, talking: how far open (0: none at all)
         var fork: CGFloat = 0                           // a devil's pitchfork, up from below the ledge in its inner paw (1), and jabbed (2)
         var flow: CGFloat = 0                           // how far a unicorn's rainbow has flowed up her horn, in bands (6: once round)
+        var spread: CGFloat = 0                         // how far a sprout's leaves are spread wide, in the sun
     }
 
     /// Where everything is on a twin just now: what it's doing, and whatever it's musing on, over the top.
     private func limbs(_ who: Int, at now: CFTimeInterval) -> Limbs {
         var l = acting(who, at: now)
         if awake[who], who == 2 || looks[who] == .grump { l.frown = max(l.frown, 0.35) }      // a grump always looks a little cross, whatever it's doing
+        if who != 2, looks[who] == .unicorn { l.flow += swirl[who].at }                        // a unicorn's rainbow, as far as it's flowed while she thinks
         guard let m = mused(who, at: now) else { return l }
         l.gazeX += m.gazeX; l.gazeY += m.gazeY; l.head += m.head; l.tilt += m.tilt; l.lean += m.lean; l.squash += m.squash
         l.pawY = (l.pawY.0 + m.pawY.0, l.pawY.1 + m.pawY.1)
@@ -2300,6 +2318,41 @@ final class Twins: NSView {
             let aim = k((0.04, 0), (0.18, 1), (0.6, 1), (0.74, 0))
             l.glow = k((0.3, 0), (0.4, 1), (0.48, 1), (0.6, 0)); l.tilt = -6 * toward * aim; l.lean = 0.6 * toward * aim; l.flow = 6 * key(Double(p), [(0.2, 0), (0.7, 1)])
             l.gazeX = 0.8 * toward * aim; l.gazeY = 0.55 * aim; l.head = 0.3 * aim; l.smile = k((0.54, 0), (0.64, 1), (0.9, 1), (1, 0)); l.fuss = shakes(0.66, 0.2, 2)
+        case .simmer:           // simmers, content: eyes shut, a smile and a slow sway, and its horns warm to red right down to the roots, and cool off again
+            let on = k((0.04, 0), (0.2, 1), (0.8, 1), (0.95, 0)), sway = sin(p * 2 * .pi) * on
+            l.squint = 0.85 * on; l.smile = 0.8 * on; l.head = 0.15 * on; l.tilt = 2.5 * sway; l.lean = 0.2 * sway
+            l.glow = k((0.1, 0), (0.5, 1), (0.66, 1), (0.92, 0))
+        case .loaf:             // takes it easy: up comes its pitchfork, beside it, and it leans that way on it, eyes shut, smiling; then down it goes
+            let up = k((0.04, 0), (0.2, 1), (0.82, 1), (0.96, 0)), rest = k((0.18, 0), (0.32, 1), (0.72, 1), (0.84, 0))
+            l.fork = up; l.pawY = inner(0.6 * up)
+            l.lean = 0.45 * toward * rest; l.tilt = -4 * toward * rest; l.squint = 0.85 * rest; l.smile = 0.75 * rest; l.head = -0.15 * rest
+            l.gazeX = 0.5 * toward * k((0.04, 0), (0.14, 1), (0.22, 1), (0.3, 0))
+        case .siesta:           // forty winks: its head dips, eyes shut, and it dozes a while, breathing slow, its straw drooping; one eye opens to
+                                // check on things, and shuts again; and it comes to, with a slow smile
+            let off = k((0.04, 0), (0.16, 1), (0.84, 1), (0.92, 0)), peek = k((0.48, 0), (0.52, 1), (0.62, 1), (0.66, 0)), breath = sin(p * 4 * .pi) * off
+            l.squint = off * (1 - peek); l.wink = -toward * peek; l.gazeX = 0.5 * toward * peek
+            l.head = -0.4 * off + 0.1 * breath; l.squash = 0.08 * off; l.fuss = 2.2 * off + 0.3 * breath
+            l.smile = 0.4 * off * (1 - peek) + k((0.86, 0), (0.92, 1), (1, 0))
+        case .bask:             // basks in the sun: face up, eyes shut, smiling, and its leaves spread wide to soak it in, swaying a little
+            let up = k((0.04, 0), (0.22, 1), (0.82, 1), (0.96, 0)), sway = sin(p * 2 * .pi) * up
+            l.gazeY = 0.55 * up; l.squint = 0.9 * up; l.smile = 0.85 * up; l.head = 0.3 * up; l.front = up
+            l.spread = up; l.fuss = 0.35 * sway; l.tilt = 2 * sway
+        case .preen:            // tosses her mane, pleased with herself: chin up, eyes shut, a little smile, and a toss
+            let up = k((0.04, 0), (0.18, 1), (0.8, 1), (0.95, 0)), toss = hump(0.3, 0.3)
+            l.head = 0.3 * up; l.gazeY = 0.2 * up; l.squint = 0.8 * up; l.smile = 0.8 * up; l.front = up
+            l.tilt = -3 * toward * up + 4 * toward * toss; l.fuss = 1.2 * toss
+        case .stargaze:         // gazes up at the sky, dreamy, and makes a wish: eyes shut a moment, a glint at the tip of her horn, and her rainbow flows up it
+            let up = k((0.04, 0), (0.2, 1), (0.84, 1), (0.96, 0)), wish = k((0.42, 0), (0.5, 1), (0.66, 1), (0.74, 0))
+            l.gazeY = 0.75 * up; l.gazeX = 0.3 * sin(p * 2 * .pi) * up * (1 - wish); l.head = 0.25 * up; l.front = up; l.smile = 0.6 * up + 0.3 * wish
+            l.squint = 0.85 * wish; l.glow = wish; l.flow = 6 * key(Double(p), [(0.44, 0), (0.86, 1)])
+        case .tsk:              // shakes its head, slowly, at the state of things: eyes shut, brow down. Tsk, tsk
+            let on = k((0.06, 0), (0.2, 1), (0.8, 1), (0.94, 0)), shake = sin(4 * .pi * max(0, min(1, (p - 0.2) / 0.6))) * on
+            l.squint = 0.8 * on; l.frown = 0.5 * on; l.tilt = 3 * shake; l.lean = 0.3 * shake; l.gazeX = 0.45 * shake; l.head = -0.2 * on
+        case .mutter:           // mutters something to itself, under its breath, with a look off to one side; and a nod: so there
+            let on = k((0.04, 0), (0.16, 1), (0.84, 1), (0.96, 0)), saying = k((0.16, 0), (0.2, 1), (0.72, 1), (0.78, 0))
+            let words = pow(abs(sin(p * 13 * .pi)), 1.4) * (0.6 + 0.4 * abs(sin(p * 4 * .pi)))
+            l.talk = saying * (0.15 + 0.35 * words); l.gazeX = -0.6 * toward * on; l.gazeY = -0.3 * on; l.frown = 0.35 * on
+            l.head = 0.1 * saying * sin(p * 7 * .pi) - 0.35 * hump(0.8, 0.16)
         case .harrumph:         // harrumph: a sharp huff, brow down hard, and a puff of steam either side; then back to glowering
             let huff = k((0.16, 0), (0.28, 1), (0.44, 1), (0.62, 0)), snort = pow(max(0, 1 - abs(p - 0.3) / 0.06), 2) * fade
             l.frown = 0.6 * huff; l.squint = 0.55 * huff; l.head = 0.35 * huff - 0.45 * snort; l.squash = 0.2 * snort; l.front = huff
@@ -2487,6 +2540,14 @@ final class Twins: NSView {
         case .cursed:           // a raincloud of its own, naturally: a look up at it, and it sinks, glowering
             let up = k((0.1, 0), (0.2, 1), (0.34, 1), (0.42, 0)), glum = k((0.34, 0), (0.46, 1), (0.86, 1), (0.98, 0))
             l.gazeY = 0.75 * up - 0.25 * glum; l.head = -0.7 * glum; l.squint = 0.35 * glum; l.frown = 0.35 + 0.6 * glum; l.front = glum
+        case .tsk:              // shakes its head, slowly, at the state of things, eyes shut. Tsk, tsk
+            let on = k((0.06, 0), (0.2, 1), (0.8, 1), (0.94, 0)), shake = sin(4 * .pi * max(0, min(1, (p - 0.2) / 0.6))) * on
+            l.squint = 0.75 * on; l.frown = 0.35 + 0.45 * on; l.tilt = 2 * shake; l.lean = 0.2 * shake; l.gazeX = 0.4 * shake; l.head = -0.25 * on
+        case .mutter:           // mutters something to itself, under its breath, with a look off to one side; and a nod: so there
+            let on = k((0.04, 0), (0.16, 1), (0.84, 1), (0.96, 0)), saying = k((0.16, 0), (0.2, 1), (0.72, 1), (0.78, 0))
+            let words = pow(abs(sin(p * 13 * .pi)), 1.4) * (0.6 + 0.4 * abs(sin(p * 4 * .pi)))
+            l.talk = saying * (0.18 + 0.4 * words); l.gazeX = -0.5 * side * on; l.gazeY = -0.25 * on; l.frown = 0.35 + 0.3 * on
+            l.head = 0.08 * saying * sin(p * 7 * .pi) - 0.3 * k((0.8, 0), (0.86, 1), (0.93, 0))
         case .chat, .reply:     // a few gruff words with the little one in front of it, and a nod at its answer
             let first = g.move == .chat, turn = k((0.02, 0), (0.12, 1), (0.88, 1), (0.98, 0))
             let saying = first ? k((0.1, 0), (0.13, 1), (0.44, 1), (0.47, 0)) : k((0.53, 0), (0.56, 1), (0.85, 1), (0.88, 0))
@@ -2502,8 +2563,8 @@ final class Twins: NSView {
              .watch, .clap, .show, .ooh, .volley, .returnIt, .tip, .blow, .offer, .take, .nudge, .beckon, .fumble, .thanks,
              .whistle, .polish, .balance, .stroke, .prod, .catchZ, .aww, .ears, .prop, .dream, .jostled, .slump,
              .bashful, .wink, .tickle, .squirm, .jinx, .brainwave, .sing, .join, .paper, .rock, .huff, .cheer,
-             .bloom, .bunny, .blown, .scheme, .snicker, .fork, .howdy, .chuckle, .pratfall, .chew, .shrug, .daydream, .flutter,
-             .prance, .magic, .temper, .levitate, .dispel:
+             .bloom, .bunny, .blown, .scheme, .snicker, .fork, .simmer, .loaf, .howdy, .chuckle, .pratfall, .chew, .siesta, .shrug, .daydream, .flutter, .bask,
+             .prance, .magic, .temper, .levitate, .dispel, .preen, .stargaze:
             break       // just the little ones
         }
         return l
@@ -2755,10 +2816,10 @@ final class Twins: NSView {
     /// What sets a little one apart, on its dome (see dome): shapes to fill, and lines to draw, in the same ink as the rest of it,
     /// and thin lines to cut out of them; and its colours (see Tint), for a dark menu bar or a light one (dark), or none at all
     /// in a menu's picture (which the menu draws in one colour). fuss, glow and flow: what its habit is doing to it (see Limbs).
-    /// droop: 1 = asleep. cradle: how far a sprout's leaves are open round the braincell. horn: how long a unicorn's horn is
+    /// droop: 1 = asleep. spread: how far a sprout's leaves are spread wide, to the sun. horn: how long a unicorn's horn is
     /// (shorter in a menu's picture).
     static func adorn(_ look: Look, _ cx: CGFloat, _ wide: CGFloat, _ top: CGFloat, fuss: CGFloat = 0, glow: CGFloat = 0, droop: CGFloat = 0, flow: CGFloat = 0,
-                      cradle: CGFloat = 0, horn length: CGFloat = 6.2, dark: Bool? = nil)
+                      spread: CGFloat = 0, horn length: CGFloat = 6.2, dark: Bool? = nil)
         -> (fill: NSBezierPath, lines: NSBezierPath, lit: NSBezierPath, cuts: NSBezierPath, tint: Tint?) {
         let fill = NSBezierPath(), lines = NSBezierPath(), lit = NSBezierPath(), cuts = NSBezierPath()     // lit: in the braincell's colour, as strong as glow
         var tint: Tint?
@@ -2782,15 +2843,15 @@ final class Twins: NSView {
             for path in [horn, tip] { let other = path.copy() as! NSBezierPath; other.transform(using: mirror); path.append(other) }
             fill.append(horn)
             if let dark { tint = Tint(within: horn, fills: [(tip, dark ? Twins.red.dark : Twins.red.light)]) }
-        case .sprout:       // a little green sprout, two round leaves on a short stem (it sways, wilts as it sleeps, opens its leaves round the braincell, and flowers when a to-do is done)
+        case .sprout:       // a little green sprout, two round leaves on a short stem (it sways, wilts as it sleeps, spreads its leaves in the sun, and flowers when a to-do is done)
             let (p, _) = on(0.93), sway = 0.5 * fuss - 0.9 * droop, tip = Twins.sprig(cx, wide, top, fuss: fuss, droop: droop)
             let stem = NSBezierPath(), leaves = NSBezierPath()
             stem.move(to: NSPoint(x: p.x, y: p.y - 0.4))
             stem.curve(to: tip, controlPoint1: NSPoint(x: p.x - 0.1, y: p.y + 1.0), controlPoint2: NSPoint(x: tip.x - 0.35 * sway, y: tip.y - 0.9))
             for side: CGFloat in [-1, 1] {
                 let leaf = NSBezierPath(ovalIn: NSRect(x: -1.25, y: -0.66, width: 2.5, height: 1.32))
-                var put = AffineTransform(translationByX: tip.x + side * (1.05 + Twins.cradle.wider * cradle), byY: tip.y + 0.35 - 0.3 * droop)
-                put.rotate(byDegrees: side * (24 + Twins.cradle.turn * cradle - 50 * droop + 10 * fuss * side)); leaf.transform(using: put); leaves.append(leaf)
+                var put = AffineTransform(translationByX: tip.x + side * (1.05 + Twins.spread.wider * spread), byY: tip.y + 0.35 - 0.3 * droop)
+                put.rotate(byDegrees: side * (24 + Twins.spread.turn * spread - 50 * droop + 10 * fuss * side)); leaf.transform(using: put); leaves.append(leaf)
             }
             if let dark {       // all in green, and none of it in ink
                 let green = dark ? Twins.green.dark : Twins.green.light
@@ -2837,6 +2898,9 @@ final class Twins: NSView {
         }
         return (fill, lines, lit, cuts, tint)
     }
+    /// How fast a unicorn's rainbow flows up her horn while she thinks (in bands a second: once round every ten seconds),
+    /// and how often the clock ticks for it then (each tick moves it a fraction of a pixel).
+    static let swirlPace: CGFloat = 0.6, swirlRate: Double = 5
     /// A unicorn's rainbow, bottom to top.
     static let rainbow = [NSColor(srgbRed: 1, green: 0.36, blue: 0.36, alpha: 1), NSColor(srgbRed: 1, green: 0.62, blue: 0.22, alpha: 1),
                           NSColor(srgbRed: 1, green: 0.86, blue: 0.27, alpha: 1), NSColor(srgbRed: 0.33, green: 0.82, blue: 0.45, alpha: 1),
@@ -2846,11 +2910,11 @@ final class Twins: NSView {
     static let red = (dark: NSColor(srgbRed: 0.92, green: 0.36, blue: 0.32, alpha: 1), light: NSColor(srgbRed: 0.76, green: 0.2, blue: 0.17, alpha: 1))
     static let redTips: CGFloat = 2.4
     static let green = (dark: NSColor(srgbRed: 0.47, green: 0.83, blue: 0.36, alpha: 1), light: NSColor(srgbRed: 0.24, green: 0.6, blue: 0.14, alpha: 1))
-    /// How a sprout's leaves open round the braincell (further apart, and turned up more, in degrees), and how far above
-    /// where its stem ends it sits in them; how far above the dip in the big one's brow it sits; how far to the side of a
-    /// unicorn's horn; and the gap round it, wherever it is.
-    static let cradle: (wider: CGFloat, turn: CGFloat) = (1.5, 12)
-    static let inLeaves: CGFloat = 1.45, inBrow: CGFloat = 0.4, besideHorn: CGFloat = 2.7, cellGap: CGFloat = 0.5
+    /// How a sprout's leaves spread in the sun (further apart, and turned up more, in degrees). Where the braincell sits: at
+    /// least this far above where a sprout's stem ends, clear of its leaves; this far above the dip in the big one's brow;
+    /// this far to the side of a unicorn's horn; and the gap round it, wherever it is.
+    static let spread: (wider: CGFloat, turn: CGFloat) = (1.5, 12)
+    static let overLeaves: CGFloat = 4.4, inBrow: CGFloat = 0.4, besideHorn: CGFloat = 2.7, cellGap: CGFloat = 0.5
 
     /// Fine lines of a face's own, for its look: the grump's one long brow, low over both eyes and furrowed in the middle
     /// (as much as cross), and the cowboy's mouth (see mouth), opening below as it talks or laughs (as far as open).
@@ -3005,7 +3069,7 @@ final class Twins: NSView {
 
         // Where the braincell is: over a head, between two, or on its way from one to another. While it's coming
         // or going it passes behind them, as if popping out of one. Some have a place of their own for it (nest):
-        // between a sprout's two leaves, in the dip of the big one's brow, and to the side of a unicorn's horn.
+        // up over a sprout's leaves, in the dip of the big one's brow, and to the side of a unicorn's horn.
         func float(_ i: Int) -> CGFloat { bod[i].top - sunk(i) + limb[i].head * bod[i].scale + 3.1 }
         func nest(_ i: Int) -> NSPoint {
             let t = bod[i], l = limb[i], cx = at[i] + l.lean * t.scale, rise = -sunk(i) + l.head * t.scale
@@ -3015,8 +3079,8 @@ final class Twins: NSView {
                 let gaze = (0.55 * max(0, min(1, cellUp)) * (1 - l.front) + l.gazeY + 0.25 * l.smile) * es
                 p = NSPoint(x: cx + 0.6 * l.gazeX * es * (1 - ko), y: t.eyeY + rise + 0.6 * gaze * (1 - ko) + 1.2 * es + 0.55 - dip + Twins.inBrow)
             } else if looks[i] == .sprout {
-                let edge: CGFloat = i == mine ? 0 : 0.55, tip = Twins.sprig(cx, t.width / 2 - edge, t.top + rise - edge, fuss: l.fuss, droop: pose["sink\(i)"]!)
-                p = NSPoint(x: tip.x, y: tip.y + Twins.inLeaves)
+                let edge: CGFloat = i == mine ? 0 : 0.55, tip = Twins.sprig(cx, t.width / 2 - edge, t.top + rise - edge, fuss: 0, droop: pose["sink\(i)"]!)
+                p.y = max(p.y, tip.y + Twins.overLeaves)
             } else if looks[i] == .unicorn {
                 p.x -= Twins.besideHorn
             }
@@ -3074,9 +3138,7 @@ final class Twins: NSView {
             let wide = t.width / 2 - edge, top = t.top + down - edge
             let square = look == .cowboy && !big
             let head = Twins.dome(cx, wide, top, square: square), halo = big ? NSBezierPath() : Twins.dome(cx, wide + edge + 0.65, top + edge + 0.65, square: square)     // (see gap)
-            var cradle: CGFloat = 0     // a sprout's leaves open round the braincell as it comes to sit between them
-            if look == .sprout, !big { let n = nest(i), near = max(0, 1 - hypot(cellSpot.midX - ox - n.x, cellSpot.midY - n.y) / 3); cradle = near * near * (3 - 2 * near) }
-            let adorned = big ? nil : Twins.adorn(look, cx, wide, top, fuss: l.fuss, glow: l.glow, droop: pose["sink\(i)"]!, flow: l.flow, cradle: cradle, dark: dark)
+            let adorned = big ? nil : Twins.adorn(look, cx, wide, top, fuss: l.fuss, glow: l.glow, droop: pose["sink\(i)"]!, flow: l.flow, spread: l.spread, dark: dark)
             let extra = adorned?.fill ?? NSBezierPath(), lines = adorned?.lines ?? NSBezierPath(), lit = adorned?.lit ?? NSBezierPath(), cuts = adorned?.cuts ?? NSBezierPath(), tint = adorned?.tint
 
             // Eyes drift toward the braincell: the one with it glances up, the others look across at it, and up if it's higher.

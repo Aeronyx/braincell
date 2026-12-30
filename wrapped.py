@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Braincell Wrapped: totals up your own Claude Code use, for the group's end-of-year video.
 
-It reads Claude Code's session logs and prompt history on this Mac and writes one small file to
+It reads Claude Code's session logs and prompt history on this computer and writes one small file to
 your home folder. It sends nothing: you look at the file, then pass it on yourself.
 
 In the file:      your first name and twin; tokens by day and model; when Claude was working, in
@@ -14,9 +14,10 @@ Only if you say:  names for your projects, up to four of your prompts (you see e
 Never in it:      anything else you or Claude wrote, code, full commands, file names, paths,
                   accounts, or your pairing code.
 """
-import bisect, calendar, collections, datetime, glob, json, os, re, subprocess, sys, time
+import bisect, calendar, collections, datetime, json, os, re, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
+SYSTEM = {"darwin": "mac", "win32": "windows"}.get(sys.platform, "linux")      # (Linux includes WSL, inside Windows)
 GAP = 300              # quiet for longer than this (seconds) means Claude had stopped
 LONG = 300             # words: a longer prompt was mostly pasted in, so its words aren't counted as yours
 SLOT = 600             # the blocks used to see who works at the same time
@@ -29,13 +30,15 @@ LANGUAGES = {"py": "Python", "ipynb": "Notebooks", "ts": "TypeScript", "tsx": "T
     "cs": "C#", "rb": "Ruby", "php": "PHP", "sh": "Shell", "bash": "Shell", "zsh": "Shell", "sql": "SQL",
     "tf": "Terraform", "yml": "YAML", "yaml": "YAML", "toml": "TOML", "tex": "LaTeX", "r": "R", "rmd": "R",
     "jl": "Julia", "lua": "Lua", "gd": "GDScript", "dart": "Dart", "vue": "Vue", "svelte": "Svelte", "csv": "CSV",
-    "txt": "Text", "svg": "SVG", "glsl": "Shaders", "metal": "Shaders"}
+    "txt": "Text", "ps1": "PowerShell", "bat": "Batch", "cmd": "Batch", "svg": "SVG", "glsl": "Shaders", "metal": "Shaders"}
 # Everything else is only counted as "other", so nothing private can slip in through a name.
 PROGRAMS = set("""git gh npm npx pnpm yarn bun node deno python python3 pip pip3 uv pytest ruff cargo go swift swiftc
     xcodebuild xcrun make cmake docker kubectl terraform aws gcloud curl wget ssh scp rsync grep rg find fd ls cat
     head tail sed awk jq cp mv rm mkdir touch chmod echo printf sleep kill open ffmpeg sqlite3 psql ruby bundle java
-    gradle mvn Rscript brew wc sort diff date ps tar unzip osascript test""".split())
-TOOLS = set("""Bash Read Edit Write MultiEdit NotebookEdit Grep Glob LS Agent Task TodoWrite TaskCreate TaskUpdate
+    gradle mvn Rscript brew wc sort diff date ps tar unzip osascript test
+    py dotnet cmd powershell pwsh winget Get-ChildItem Get-Content Set-Content Select-String Select-Object Remove-Item New-Item Copy-Item
+    Move-Item Test-Path Start-Process Invoke-WebRequest Start-Sleep Write-Output Write-Host""".split())
+TOOLS = set("""Bash PowerShell Read Edit Write MultiEdit NotebookEdit Grep Glob LS Agent Task TodoWrite TaskCreate TaskUpdate
     WebSearch WebFetch Skill Workflow Monitor AskUserQuestion ExitPlanMode EnterPlanMode ToolSearch SendMessage
     Artifact ScheduleWakeup CronCreate BashOutput KillShell TaskOutput TaskStop""".split())
 MINE = {     # phrases counted in what you typed
@@ -97,6 +100,18 @@ def folders():
     spots = [os.environ.get("CLAUDE_CONFIG_DIR") or "", HOME + "/.claude", HOME + "/.config/claude"]
     return list(dict.fromkeys(os.path.realpath(s) for s in spots if s and os.path.isdir(s + "/projects")))
 
+def logs(spot):
+    """Every session log in there, with the name of the project folder it's under."""
+    top = os.path.join(spot, "projects")
+    if SYSTEM == "windows" and re.match(r"[A-Za-z]:", top): top = "\\\\?\\" + top       # Windows only opens very long paths when asked this way
+    for here, _, names in os.walk(top):
+        for name in names:
+            if name.endswith(".jsonl"): yield os.path.join(here, name), here[len(top):].replace("\\", "/").strip("/").split("/")[0]
+
+def size_of(path):
+    try: return os.path.getsize(path)
+    except OSError: return 0
+
 minutes = {}
 def seconds(stamp):
     """2026-12-30T16:08:05.046Z as a whole number of seconds."""
@@ -128,8 +143,9 @@ def typed(o, content):
 
 def project_root(path):
     """A worktree belongs to its project, and temporary folders all count as one."""
+    if re.match(r"[A-Za-z]:[\\/]", path): path = path[0].upper() + path[1:].replace("\\", "/")    # Windows: C:/Users/... whichever way it was written
     path = re.split(r"/\.claude/worktrees/|/\.claude-worktrees/", path)[0]
-    return "" if path.startswith(("/private/", "/tmp", "/var/")) or "scratch" in path.lower() else path.rstrip("/")
+    return "" if path.startswith(("/private/", "/tmp", "/var/")) or re.search("scratch|/appdata/local/temp", path.lower()) else path.rstrip("/")
 
 def plain(text, most):
     """Safe to show in a terminal and short enough for a video: one line, no control characters."""
@@ -216,7 +232,7 @@ class Tally:
 
     def tool(self, name, given, folder):
         self.tools["connectors" if name.startswith("mcp__") else name if name in TOOLS else "other"] += 1
-        if name == "Bash":
+        if name in ("Bash", "PowerShell"):
             command = str(given.get("command") or "")
             self.most("longest_command_lines", lines_in(command))
             for part in re.split(r"&&|\|\|?|;|\n", command):
@@ -224,6 +240,8 @@ class Tally:
                 if words and words[0] in PROGRAMS: self.programs[words[0]] += 1
                 if GIT.match(part): self.n["git_" + GIT.match(part).group(1)] += 1
                 nap = re.fullmatch(r"\s*sleep\s+(\d+(?:\.\d+)?)([smh]?)\s*", part)
+                snooze = re.fullmatch(r"\s*start-sleep\s+(?:-s\w*\s+)?(\d+)\s*", part, re.I)        # the same in PowerShell
+                if snooze: self.n["naps"] += 1; self.n["nap_seconds"] += min(int(snooze.group(1)), 3600)
                 if nap: self.n["naps"] += 1; self.n["nap_seconds"] += min(float(nap.group(1)) * {"m": 60, "h": 3600}.get(nap.group(2), 1), 3600)
         if name in ("Edit", "Write", "MultiEdit"):
             edits = given.get("edits") if isinstance(given.get("edits"), list) else [given]
@@ -311,7 +329,7 @@ def busiest(groups):
 
 def local(t): return datetime.datetime.fromtimestamp(t)
 
-def day(t): return local(t).strftime("%F")
+def day(t): return local(t).strftime("%Y-%m-%d")
 def clock(t): return local(t).strftime("%H:%M")
 
 def voice(t):
@@ -429,7 +447,7 @@ def report(t, name, look, config):
     for (at, _), (folder, _, _) in t.prompts.items(): projects[root(folder)]["prompts"] += 1; projects[root(folder)]["days"].add(day(at))
     for _, folder, _, tokens, _ in t.replies.values(): projects[root(folder)]["out"] += tokens[1]
     for (folder, lang), c in t.langs.items(): projects[root(folder)]["langs"][lang] += c
-    ranked = sorted(((r, p) for r, p in projects.items() if r and r != HOME), key=lambda x: -total(join(x[1]["spans"])))
+    ranked = sorted(((r, p) for r, p in projects.items() if r and r != project_root(HOME)), key=lambda x: -total(join(x[1]["spans"])))
 
     n, style = voice(t)
     records, best, late = habits(t, work)
@@ -441,8 +459,8 @@ def report(t, name, look, config):
         for s in range(a // SLOT, b // SLOT + 1): slots[s // 144] |= 1 << (s % 144)
 
     return {
-        "braincell_wrapped": 2, "name": name, "twin": look,
-        "made": time.strftime("%F"), "first_day": min(days), "last_day": max(days),
+        "braincell_wrapped": 2, "name": name, "twin": look, "computer": SYSTEM,
+        "made": time.strftime("%Y-%m-%d"), "first_day": min(days), "last_day": max(days),
         "logs_kept_days": config.get("cleanupPeriodDays", 30), "joined_claude_code": config.get("joined"), "joined_braincell": config.get("paired"),
         "first_day_in_logs": day(min(map(min, t.times.values()))),
         "sessions_by_app": dict(Count(t.apps.values())),
@@ -463,7 +481,7 @@ def report(t, name, look, config):
         "minutes_by_weekday_and_hour": [[round(m) for m in day] for day in week], "prompts_by_weekday_and_hour": typed_at,
         "days": {d: {"minutes": round(v["minutes"]), "prompts": v["prompts"], "sessions": len(v["sessions"]), "tokens": v["tokens"]} for d, v in sorted(days.items())},
         "token_columns": ["input", "output", "cache_read", "cache_write_5m", "cache_write_1h"],
-        "ten_minute_blocks_utc": {time.strftime("%F", time.gmtime(d * 86400)): "%x" % bits for d, bits in sorted(slots.items())},
+        "ten_minute_blocks_utc": {time.strftime("%Y-%m-%d", time.gmtime(d * 86400)): "%x" % bits for d, bits in sorted(slots.items())},
         "project_count": len(ranked), "projects_dropped_after_one_day": sum(len(p["days"]) == 1 for _, p in ranked),
         "projects_untouched_for_a_month": sum(max(p["days"], default="") < month_ago for _, p in ranked),
         "projects": [{"name": None, "hours": round(total(join(p["spans"])) / 3600, 1), "sessions": len(p["sessions"]), "prompts": p["prompts"], "output_tokens": p["out"],
@@ -504,15 +522,27 @@ QUESTIONS = (("most_tokens_guess", "Who in the group do you think used the most 
     ("three_words", "Your year with Claude in three words?"),
     ("twin_says", "Your twin gets one speech bubble in the video. What does it say?"))
 
+def show(path):
+    """Points at the file in Finder or File Explorer, ready to send."""
+    try:
+        if SYSTEM == "mac": subprocess.run(["open", "-R", path], check=False)
+        elif SYSTEM == "windows": subprocess.run('explorer /select,"%s"' % os.path.normpath(path), check=False)
+        else:
+            seen = subprocess.run(["wslpath", "-w", path], stdout=subprocess.PIPE, universal_newlines=True, check=False).stdout.strip()
+            subprocess.run(["explorer.exe", "/select," + seen], check=False)
+    except OSError: pass
+
 def main():
+    if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(errors="replace")
     spots = folders()
-    files = sorted({f for s in spots for f in glob.glob(s + "/projects/**/*.jsonl", recursive=True)})
-    if not files: sys.exit("No Claude Code logs on this Mac (looked in ~/.claude/projects). Is this the one you use it on?")
-    size, done, shown, t = sum(map(os.path.getsize, files)) or 1, 0, 0, Tally()
-    print("\nBraincell Wrapped: counting on this Mac only. Nothing is sent anywhere.\n")
-    for path in files:
-        top = next(s for s in spots if path.startswith(s + "/projects/")) + "/projects/"
-        try: t.read(path, path[len(top):].split("/")[0]); done += os.path.getsize(path)
+    files = sorted({f for s in spots for f in logs(s)})
+    if not files: sys.exit("No Claude Code logs on this computer (looked in %s). Is this the one you use it on?%s" % (os.path.join(HOME, ".claude", "projects"),
+        "\nIf you use Claude Code inside WSL, run the Mac command in your WSL terminal instead." if SYSTEM == "windows" else ""))
+    size, done, shown, t = sum(size_of(f) for f, _ in files) or 1, 0, 0, Tally()
+    print("\nBraincell Wrapped: counting on this computer only. Nothing is sent anywhere.\n")
+    for path, folder in files:
+        done += size_of(path)
+        try: t.read(path, folder)
         except OSError: continue
         if sys.stdout.isatty() and time.time() - shown > 0.2: shown = time.time(); print("\r  Reading… %d%%" % (100 * done / size), end="", flush=True)
     for s in spots:
@@ -557,7 +587,7 @@ def main():
         print()
     for letter, p in zip("ABCDEFGHIJ", result["projects"]): p["name"] = p["name"] or "Project " + letter
 
-    path = "%s/braincell-wrapped-%s.json" % (HOME, re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "me")
+    path = os.path.join(HOME, "braincell-wrapped-%s%s.json" % (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "me", "" if SYSTEM == "mac" else "-" + SYSTEM))
     body = json.dumps(result, indent=1, ensure_ascii=False)
     body = re.sub(r"\[[^\[\]{}\"]*\]", lambda m: re.sub(r"\s+", " ", m.group()), body)       # short lists on one line
     with open(path, "w", encoding="utf-8", errors="replace") as f: f.write(body + "\n")
@@ -565,7 +595,7 @@ def main():
     print("  %s hours with Claude over %s days, %s prompts, %s tokens written for you." % (
         n["hours"], n["active_days"], format(n["prompts"], ","), format(sum(r[3][1] for r in t.replies.values()), ",")))
     print("\nSaved to %s (%d KB). Have a look inside, then send it over." % (path.replace(HOME, "~"), len(body) // 1024 + 1))
-    if talk: subprocess.run(["open", "-R", path], check=False)         # shows it in Finder
+    if talk: show(path)
 
 if __name__ == "__main__":
     try: main()

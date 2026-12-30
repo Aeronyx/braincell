@@ -136,7 +136,9 @@ def plain(text, most):
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return text if len(text) <= most else text[:most - 1].rstrip() + "\u2026"
 
-def shouting(text): return text.isupper() and re.search(r"[A-Z]{2,}[ ,]+[A-Z]{2,}", text) is not None
+def shouting(text):
+    """WHY IS IT BLUE, not a constant or a pasted table heading."""
+    return text.isupper() and len(re.findall(r"[A-Z]{2,}", text)) > 1 and not re.search(r"[_=|/\\<>{}\d]", text)
 
 def lines_in(s): return len(s.splitlines()) if isinstance(s, str) else 0
 

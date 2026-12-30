@@ -138,7 +138,8 @@ def plain(text, most):
 
 def shouting(text):
     """WHY IS IT BLUE, not a constant or a pasted table heading."""
-    return text.isupper() and len(re.findall(r"[A-Z]{2,}", text)) > 1 and not re.search(r"[_=|/\\<>{}\d]", text)
+    words = re.findall(r"[A-Z]{2,}", text)
+    return text.isupper() and len(words) > 1 and any(w.lower() in WORDS for w in words) and not re.search(r"[_=|/\\<>{}\d]", text)
 
 def lines_in(s): return len(s.splitlines()) if isinstance(s, str) else 0
 
